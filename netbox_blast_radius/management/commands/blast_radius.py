@@ -1,6 +1,5 @@
 from circuits.models import Circuit, ProviderNetwork
 from dcim.models import Cable, Device, PowerFeed, PowerPanel
-from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
 from django.db import models
 from ipam.models import VLAN
@@ -8,7 +7,7 @@ from virtualization.models import Cluster, VirtualMachine
 from vpn.models import L2VPN, Tunnel
 
 from ...graph import build_graph
-from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset
+from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset, group_title
 from ...relations import EdgeClass, discover_relations
 from ...simulation import ImpactReport, simulate_failure, single_points_of_failure
 
@@ -75,7 +74,7 @@ class Command(BaseCommand):
         for layer, by_model in groups.items():
             self.stdout.write(self.style.MIGRATE_HEADING(f"\n{layer.value.title()}"))
             for model, impacts in by_model.items():
-                self.stdout.write(f"  {apps.get_model(model)._meta.verbose_name_plural} ({len(impacts)})")
+                self.stdout.write(f"  {group_title(model)} ({len(impacts)})")
                 for impact in impacts:
                     site = f" [{impact.site}]" if impact.site else ""
                     self.stdout.write(f"    {impact.state.value:8} {impact.name}{site}: {impact.reason}")
