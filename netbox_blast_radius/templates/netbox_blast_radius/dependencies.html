@@ -1,0 +1,38 @@
+{% extends base_template %}
+
+{% block content %}
+  <div class="row">
+    {% for title, groups in relation_columns %}
+      <div class="col col-12 col-xl-6">
+        <div class="card">
+          <h2 class="card-header">{{ title }}</h2>
+          <table class="table table-hover mb-0">
+            <thead>
+              <tr>
+                <th>Relation</th>
+                <th>Pattern</th>
+                <th>Objects</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for group in groups %}
+                <tr>
+                  <td class="text-nowrap">{{ group.label }} <span class="badge text-bg-primary rounded-pill">{{ group.relations|length }}</span></td>
+                  <td class="text-nowrap"><span class="badge text-bg-secondary">{{ group.kind }}</span></td>
+                  <td>
+                    {% for relation in group.shown %}
+                      <a href="{{ relation.obj.get_absolute_url }}">{{ relation.obj }}</a>{% if relation.via %} <span class="text-muted">via {{ relation.via }}</span>{% endif %}{% if not forloop.last %}, {% endif %}
+                    {% endfor %}
+                    {% if group.hidden_count %}<span class="text-muted">and {{ group.hidden_count }} more</span>{% endif %}
+                  </td>
+                </tr>
+              {% empty %}
+                <tr><td colspan="3" class="text-muted">None</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% endblock content %}

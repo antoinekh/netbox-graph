@@ -1,0 +1,24 @@
+{% extends 'generic/_base.html' %}
+{% load form_helpers %}
+
+{% block title %}What if{% endblock %}
+
+{% block content %}
+  <form method="get">
+    <div class="card">
+      <h2 class="card-header">Objects that fail</h2>
+      <div class="card-body">
+        {% for field in form %}
+          {% render_field field %}
+        {% endfor %}
+        <div class="text-end">
+          <a href="{% url 'plugins:netbox_blast_radius:what_if' %}" class="btn btn-outline-secondary">Reset</a>
+          <button type="submit" class="btn btn-primary">Simulate</button>
+        </div>
+      </div>
+    </div>
+  </form>
+  {% if report %}
+    {% include 'netbox_blast_radius/inc/impact_report.html' with show_failed=True %}
+  {% endif %}
+{% endblock content %}

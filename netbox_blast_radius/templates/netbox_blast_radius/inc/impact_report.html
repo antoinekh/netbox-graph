@@ -1,0 +1,84 @@
+{% load static %}
+{% if show_failed %}
+  <div class="card">
+    <h2 class="card-header">Failed objects</h2>
+    <div class="card-body">
+      {% for impact in report.failed %}
+        <a href="{{ impact.url }}" class="badge text-bg-red me-1">{{ impact.name }}</a>
+      {% endfor %}
+    </div>
+  </div>
+{% endif %}
+
+{% if sections %}
+  <div class="card">
+    <h2 class="card-header">Summary</h2>
+    <div class="card-body">
+      {% for layer, groups in sections %}
+        {% for group in groups %}
+          <span class="badge text-bg-secondary me-1 mb-1">{{ group.title }} <span class="badge text-bg-light ms-1">{{ group.items|length }}</span></span>
+        {% endfor %}
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if report.visual.nodes %}
+    <div class="card">
+      <h2 class="card-header">Impacted subgraph</h2>
+      <div class="card-body">
+        <div class="mb-2 small">
+          <span class="badge text-white" style="background-color: #d63939">failed</span>
+          <span class="badge text-white" style="background-color: #f76707">down</span>
+          <span class="badge text-white" style="background-color: #f59f00">degraded</span>
+          <span class="badge text-white" style="background-color: #74b816">healthy neighbour</span>
+        </div>
+        <div id="blast-radius-canvas" style="height: 520px"></div>
+      </div>
+    </div>
+    {{ report.visual|json_script:"blast-radius-graph" }}
+    <script src="{% static 'netbox_blast_radius/cytoscape.min.js' %}"></script>
+    <script src="{% static 'netbox_blast_radius/blast_radius.js' %}"></script>
+  {% endif %}
+
+  {% for layer, groups in sections %}
+    <div class="card">
+      <h2 class="card-header">{{ layer }}</h2>
+      {% for group in groups %}
+        <table class="table table-hover mb-0" style="table-layout: fixed">
+          <thead>
+            <tr>
+              <th style="width: 25%">{{ group.title }} <span class="badge text-bg-primary rounded-pill">{{ group.items|length }}</span></th>
+              <th style="width: 18%">Site</th>
+              <th style="width: 10%">State</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for impact in group.items %}
+              <tr>
+                <td><a href="{{ impact.url }}">{{ impact.name }}</a></td>
+                <td>{{ impact.site|default:"&mdash;" }}</td>
+                <td>
+                  {% if impact.state.value == "degraded" %}
+                    <span class="badge text-bg-yellow">degraded</span>
+                  {% elif impact.state.value == "notify" %}
+                    <span class="badge text-bg-blue">notify</span>
+                  {% else %}
+                    <span class="badge text-bg-orange">down</span>
+                  {% endif %}
+                </td>
+                <td>{{ impact.reason }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% endfor %}
+    </div>
+  {% endfor %}
+{% else %}
+  <div class="card">
+    <div class="card-body text-success">
+      <i class="mdi mdi-check-circle"></i> No impact: every other object keeps a path to a root.
+    </div>
+  </div>
+{% endif %}

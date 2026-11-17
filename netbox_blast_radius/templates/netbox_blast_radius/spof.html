@@ -1,0 +1,54 @@
+{% extends 'generic/_base.html' %}
+
+{% block title %}Single points of failure{% endblock %}
+
+{% block content %}
+  <div class="card">
+    <div class="card-body">
+      <form method="get" class="row g-2 align-items-center">
+        <div class="col-auto">
+          <select name="site" class="form-select">
+            <option value="">All sites</option>
+            {% for name in sites %}
+              <option value="{{ name }}"{% if name == site %} selected{% endif %}>{{ name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <div class="col-auto"><button type="submit" class="btn btn-primary">Filter</button></div>
+      </form>
+    </div>
+  </div>
+  <div class="card">
+    <table class="table table-hover mb-0">
+      <thead>
+        <tr>
+          {% for key, label in columns %}
+            <th class="text-nowrap">
+              <a href="?sort={{ key }}{% if site %}&site={{ site|urlencode }}{% endif %}">{{ label }}</a>
+              {% if key == sort %}<i class="mdi mdi-sort"></i>{% endif %}
+            </th>
+          {% endfor %}
+          <th>Impacted devices</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+          <tr>
+            <td><a href="{{ row.spof.url }}">{{ row.spof.name }}</a></td>
+            <td>{{ row.spof.kind }}</td>
+            <td>{{ row.spof.site|default:"&mdash;" }}</td>
+            <td>{{ row.spof.impacted_devices }}</td>
+            <td>{{ row.spof.impacted_vms }}</td>
+            <td>{{ row.spof.impacted_services }}</td>
+            <td class="small">{{ row.device_names }}</td>
+            <td class="text-end"><a href="{{ row.what_if_url }}" class="btn btn-sm btn-outline-primary">What if</a></td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="8" class="text-muted">None</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endblock content %}
