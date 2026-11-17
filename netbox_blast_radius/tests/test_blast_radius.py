@@ -228,3 +228,33 @@ class ImpactApiPermissionTest(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["source"]["name"], "router")
+
+
+class DependenciesApiTest(TestCase):
+    """Dependency mode over the API: the target types filter the results, not the paths."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.core = make_device("core", "core-switch")
+        cls.access = make_device("access", "access-switch")
+        connect(cls.access, cls.core)
+        IPAddress.objects.create(address="192.0.2.10/24", assigned_object=make_interface(cls.access, "vlan10"))
+
+    def test_returns_only_the_target_types_with_their_paths(self):
+        self.add_permissions("dcim.view_device", "dcim.view_interface", "ipam.view_ipaddress")
+        url = reverse("plugins-api:netbox_blast_radius-api:dependencies")
+
+        response = self.client.get(url, {"source": f"dcim.device:{self.core.pk}", "types": "ipam.ipaddress"})
+
+        self.assertEqual(response.status_code, 200)
+        result = response.json()["results"]
+        self.assertEqual([item["name"] for item in result], ["192.0.2.10/24"])
+        self.assertEqual([step["asset"]["name"] for step in result[0]["path"]], ["access", "access vlan10", "192.0.2.10/24"])
+
+    def test_hides_objects_the_user_may_not_view(self):
+        self.add_permissions("dcim.view_device")
+        url = reverse("plugins-api:netbox_blast_radius-api:dependencies")
+
+        response = self.client.get(url, {"source": f"dcim.device:{self.core.pk}", "types": "ipam.ipaddress"})
+
+        self.assertEqual(response.json()["results"], [])

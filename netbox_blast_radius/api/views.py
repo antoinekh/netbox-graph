@@ -9,8 +9,8 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from ..impact import ChangeImpact, Connection, Explorer
-from ..permissions import visible_change_impact, visible_connection, visible_report
+from ..impact import ChangeImpact, Connection, Direction, Explorer, Reach
+from ..permissions import visible_change_impact, visible_connection, visible_reach, visible_report
 from ..simulation import ImpactReport, simulate_failure
 
 
@@ -25,6 +25,17 @@ def impact_as_dict(impact: ChangeImpact) -> dict:
         "depends_on": items(impact.dependencies),
         "contacts": [{**asdict(contact), "reason": reason} for contact, reason in impact.contacts],
         "graph": impact.visual,
+    }
+
+
+def reach_as_dict(reach: Reach) -> dict:
+    return {
+        "source": asdict(reach.source),
+        "direction": reach.direction.value,
+        "count": len(reach.items),
+        "truncated": reach.truncated,
+        "results": [{**asdict(item.asset), "depth": item.hops, "path": [asdict(step) for step in item.path]} for item in reach.items],
+        "graph": reach.visual,
     }
 
 
@@ -91,6 +102,31 @@ class ObjectImpactView(APIView):
             raise Http404(f"{obj} is not part of the dependency graph")
         impact = explorer.change_impact(obj, int(hops) if hops else None)
         return Response(impact_as_dict(visible_change_impact(impact, request.user)))
+
+
+class DependenciesView(APIView):
+    """Dependency mode: `?source=dcim.powerfeed:51&types=virtualization.virtualmachine&direction=downstream&max_depth=6`."""
+
+    permission_classes = (IsAuthenticatedOrLoginNotRequired,)
+
+    def get(self, request) -> Response:
+        params = request.query_params
+        obj = viewable_object(request.user, params.get("source", ""))
+        explorer = Explorer()
+        if not explorer.contains(obj):
+            raise Http404(f"{obj} is not part of the dependency graph")
+        try:
+            direction = Direction(params.get("direction", Direction.DOWNSTREAM.value))
+        except ValueError as error:
+            raise ValidationError(f"direction must be one of {[d.value for d in Direction]}") from error
+        reach = explorer.dependencies_of(
+            obj,
+            direction=direction,
+            target_models={label for label in params.get("types", "").split(",") if label},
+            max_hops=int(params["max_depth"]) if params.get("max_depth") else None,
+            max_results=int(params.get("max_results", 200)),
+        )
+        return Response(reach_as_dict(visible_reach(reach, request.user)))
 
 
 class PathView(APIView):
