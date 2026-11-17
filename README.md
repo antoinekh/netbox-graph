@@ -4,25 +4,29 @@ A proof-of-concept NetBox plugin that answers one question from the data already
 
 No table, no sync: the plugin reads NetBox and builds a graph in memory with [networkx](https://networkx.org/) on each request.
 
-> [!NOTE]
-> This is a proof of concept for NetBox 4.7. It is tested on the NetBox demo data plus a small seed of demo objects. [DEMO.md](DEMO.md) shows eight scenarios with their real output.
+> [!IMPORTANT]
+> This is a proof of concept for NetBox 4.7, tested on the NetBox demo data plus a small seed of demo objects. Read [the limits of this PoC](#limits-of-this-poc) before you trust an answer. [DEMO.md](DEMO.md) shows eight scenarios with their real output.
 
 ## Contents
 
 - [What it answers](#what-it-answers)
 - [Architecture](#architecture)
-- [How it works](#how-it-works)
+- [How the graph is built, used and queried](#how-the-graph-is-built-used-and-queried)
+- [Rules on top of the graph](#rules-on-top-of-the-graph)
 - [Change impact and failure are two different questions](#change-impact-and-failure-are-two-different-questions)
+- [Filters and limits](#filters-and-limits)
+- [Performance](#performance)
 - [Close to Infrahub Graph Traversal](#close-to-infrahub-graph-traversal)
 - [User interface](#user-interface)
 - [REST API](#rest-api)
 - [Command line](#command-line)
+- [Use it from Python](#use-it-from-python)
 - [Configuration](#configuration)
 - [Installation](#installation)
 - [Demo data](#demo-data)
 - [Tests](#tests)
 - [Permissions](#permissions)
-- [Limits](#limits)
+- [Limits of this PoC](#limits-of-this-poc)
 - [Code layout](#code-layout)
 
 ## What it answers
@@ -30,6 +34,7 @@ No table, no sync: the plugin reads NetBox and builds a graph in memory with [ne
 | Question | Where | Example from the demo |
 |----------|-------|-----------------------|
 | If I change A, which assets are impacted? | Impact tab, Dependency explorer, `blast_radius A` | A change on `dmi01-scranton-rtr01` reaches its switch, two ESXi hosts, a cluster, 4 VMs, the DMVPN tunnel and its 12 spokes, a voice L2VPN and 18 IP addresses |
+| Only some types, within some hops? | The same, with the type, depth and result filters | Only the tunnels within 3 hops of `dmi01-scranton-rtr01`: `DMVPN-DM` |
 | What does A depend on? | Impact tab, Dependency explorer | `dm-erp01` depends on its cluster, both ESXi hosts, the switch, the router, two circuits, the MPLS cloud, the PDU, a feed and a panel |
 | Which objects of type T sit behind A? | Dependency explorer, Dependencies mode | 4 virtual machines behind `Scranton Feed A` |
 | How are A and B linked? | Dependency explorer, Path mode | `ncsu117-distswitch1` and `ncsu128-distswitch1`: 2 paths of 8 hops, one through each core switch |
@@ -41,55 +46,90 @@ No table, no sync: the plugin reads NetBox and builds a graph in memory with [ne
 
 ![Architecture: NetBox data, graph builder, two analyses, UI, API and CLI](docs/architecture.drawio.svg)
 
-- `graph.py` reads NetBox and builds one typed `networkx.MultiDiGraph` with five layers. Nodes carry the NetBox model, primary key, name, URL and site; edges carry the layer, the impact or context class, and the relation (the NetBox model that holds the link).
+- `graph.py` reads NetBox and builds one typed graph with five layers.
 - `impact.py` turns it into a dependency graph and answers change impact, dependencies and paths.
 - `simulation.py` answers failures: power, reachability of the roots, redundancy, and single points of failure.
-- `relations.py` is independent of the graph: it lists the direct relations of any NetBox object.
+- `relations.py` does not use the graph: it lists the direct relations of one NetBox object.
+- `permissions.py` filters every answer by what the user may view.
 
 The diagrams are draw.io SVG files: open them in draw.io to edit them.
 
-## How it works
+## How the graph is built, used and queried
 
-### The graph: five layers
+![Graph lifecycle: build from the database, derive views, query with networkx, filter by permission](docs/graph-lifecycle.drawio.svg)
 
-| Layer | Nodes | Edges (supplier to dependent) | NetBox source |
-|-------|-------|-------------------------------|---------------|
-| Physical | devices, circuits, provider networks | one edge per cable or circuit hop, between the owners of the two ends | `CablePath.path` of every path that is not a power path; patch panels and circuit terminations stay on the path |
-| Power | power panels, power feeds, PDUs, devices | panel to feed, feed or PDU to device | `PowerFeed.power_panel`, the `CablePath` of each `PowerPort` |
-| Virtualization | clusters, virtual machines | host to cluster, cluster to VM, host to pinned VM | `Device.cluster`, `VirtualMachine.cluster`, `VirtualMachine.device` |
-| Services | interfaces, IP addresses, tunnels, L2VPNs, VLANs | device to interface, interface to IP, tunnel, L2VPN, VLAN; VLAN to L2VPN | `IPAddress.assigned_object`, `TunnelTermination.termination`, `L2VPNTermination.assigned_object`, tagged and untagged VLANs of interfaces |
-| Context | sites, contacts | site to device, contact to object | `Device.site`, `ContactAssignment.object` |
+### 1. Build: `graph.build_graph()`
 
-The context layer never propagates anything. It only tells whom to notify: the contacts of every impacted object, and the contacts of the sites of impacted devices.
+Each request builds the graph from scratch. There is no cache and no plugin table, so the answer always matches the current NetBox data. The build reads NetBox through the Django ORM, layer by layer:
 
-### Roots and the direction of a cable
+| Step | What it reads | Nodes | Edges, from supplier to dependent | Queries on the demo |
+|------|---------------|-------|-----------------------------------|---------------------|
+| Devices and circuits | `Device` with role and site, `CircuitTermination` for the circuit sites, `Circuit`, `ProviderNetwork` | every device, circuit and provider network | none | 40 |
+| Physical | every `CablePath` that is not a power path; each element of `CablePath.path` is resolved to its owner (the device of an interface or a port, the circuit of a termination) | none | one edge per cable, or per circuit hop, between two owners | 7 |
+| Power | `PowerPanel`, `PowerFeed`, and the `CablePath` of each cabled `PowerPort` | panels, feeds | panel to feed; feed or PDU to device | 102 |
+| Virtualization | `Device.cluster`, `VirtualMachine.cluster`, `VirtualMachine.device` | clusters, VMs | host to cluster, cluster to VM, host to pinned VM | 2 |
+| Services | `TunnelTermination`, `L2VPNTermination`, tagged and untagged VLANs of the terminated VLANs, `IPAddress.assigned_object` | interfaces that a service uses, tunnels, L2VPNs, VLANs, IPs | device to interface, interface to tunnel, L2VPN, VLAN or IP, VLAN to L2VPN | 22 |
+| Context | sites with devices, `ContactAssignment` | sites, contacts | site to device, contact to object | 19 |
 
-Power, virtualization and services edges have a natural direction. A cable has none. The plugin gives it one from the **roots**, the places that traffic must reach:
+The result is a `networkx.MultiDiGraph`: 450 nodes and 558 edges on the demo data, built in about 310 ms with 192 SQL queries, 1.4 MB in memory.
 
-- devices whose role is in `root_roles` (default: `core-switch`),
-- provider networks (`root_provider_networks`, default on): the MPLS cloud of the demo,
-- circuits whose type is in `root_circuit_types` (default: `internet`): they lead to a network that NetBox does not model.
+A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. Real data from the demo:
 
-For each root, a breadth-first search measures the distance of every object, without crossing another root. On each cable, the end that is farther from a root depends on the end that is nearer. A branch router therefore depends on both of its upstream circuits, and nothing depends "back" through the MPLS cloud. A site that reaches no root at all uses its devices of the highest tier as roots (`role_tiers`), so it still has an answer.
+```python
+graph.nodes["dcim.device:9"]
+{'model': 'dcim.device', 'pk': 9, 'name': 'dmi01-scranton-rtr01', 'url': '/dcim/devices/9/',
+ 'verbose_name': 'device', 'role': 'router', 'site': 'DM-Scranton', 'site_pk': 10}
+
+# a cable from the router to its MPLS circuit
+('dcim.device:9', 'circuits.circuit:10',
+ {'layer': 'physical', 'edge_class': 'impact', 'relation': 'dcim.cable', 'cables': (3,), 'label': 'GigabitEthernet0/0/0 - term Z'})
+
+# the PDU outlet that powers the router
+('dcim.device:41', 'dcim.device:9',
+ {'layer': 'power', 'edge_class': 'impact', 'relation': 'dcim.poweroutlet', 'cables': (77,), 'label': 'Outlet 1 - PSU0'})
+
+# the hub termination of the DMVPN tunnel
+('dcim.interface:1641', 'vpn.tunnel:2',
+ {'layer': 'services', 'edge_class': 'impact', 'relation': 'vpn.tunneltermination', 'role': 'hub'})
+```
+
+`relation` is the NetBox model that holds the link; it is shown as the relationship name in the UI (`cable`, `power outlet`, `tunnel termination`). `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
+
+### 2. Derive views of the same graph
+
+| View | Type | Content | Used by |
+|------|------|---------|---------|
+| `physical_graph()` | `MultiGraph`, undirected | devices, circuits, provider networks and the cabling | roots, failure simulation, SPOF |
+| `find_roots()` | set of node keys | devices of the root roles, provider networks, circuits of the root types, and the highest-tier devices of a site that reaches no root | dependency graph, failure simulation |
+| `dependency_graph()` | `DiGraph`, an edge A to B means "B depends on A" | power, virtualization and services edges as they are; cables oriented away from the roots; hub-to-spoke and peer-to-peer tunnel edges | change impact, Dependencies mode, Path mode |
+| `Explorer.linked`, `Explorer.everything` | `Graph`, undirected | every link without direction, without and with the context layer | Dependencies mode "connected in any way", Path mode when there is no dependency path |
+
+A cable has no direction, so `dependency_graph()` gives it one. For each root, a breadth-first search measures the distance of every object without crossing another root. On each cable, the end that is farther from a root depends on the end that is nearer. A branch router therefore depends on both of its upstream circuits, and nothing depends "back" through the MPLS cloud. Cabling that reaches no root gets both directions.
 
 ![The dependency layers on the Scranton chain of the demo data](docs/dependency-layers.drawio.svg)
 
-### Rules on top of the graph
+### 3. Query with networkx
+
+| Question | Algorithm | Where |
+|----------|-----------|-------|
+| Change impact (what a change on A impacts) | `nx.single_source_shortest_path(dependency_graph, A, cutoff=max_depth)`: a breadth-first search that keeps the shortest path to each object. Then keep the target types, sort by hops, cut at max results. | `Explorer.change_impact()` |
+| Depends on (what A needs) | The same search on `dependency_graph.reverse(copy=False)`, a reversed view with no copy | `Explorer.change_impact()` |
+| Dependencies mode | The same search, downstream, upstream or on `Explorer.linked` (any direction) | `Explorer.dependencies_of()` |
+| Path mode | `nx.shortest_simple_paths()` (Yen's algorithm, shortest first) on the dependency graph in both directions, then on `linked`, then on `everything`; stop at max depth and max paths | `Explorer.paths_between()` |
+| Failure simulation | Power: a fixpoint over the power edges (a node goes dark when all its inputs are dark or cut). Reachability: `nx.node_connected_component()` of the roots before and after removing the failed nodes and cables. Then the virtualization, services and contact rules. | `Simulation.run()` |
+| Single points of failure | `nx.articulation_points()` and `nx.bridges()` on the simple physical graph, plus every power object; one failure simulation per candidate | `single_points_of_failure()` |
+
+Every answer then goes through `permissions.py` before it reaches the HTML page, the JSON response or the command output.
+
+## Rules on top of the graph
 
 - **Tunnels.** A change on a hub reaches every spoke. A change on a peer reaches the other peer. A change on a spoke reaches only the tunnel.
 - **Interfaces of the source.** They are part of the source: they appear in the paths, not in the results.
 - **VLANs.** A VLAN depends on the interfaces that carry it, and an L2VPN on its VLAN and interface terminations.
 - **IP addresses** depend on their interface, so on its device or VM.
+- **Contacts** are never traversed. The answer lists the contacts of the source, of every shown result and of the sites of the shown devices.
 
-### Change impact
-
-Change impact is a breadth-first search downstream in the dependency graph: every reachable asset, with its number of hops and the shortest path that explains it. "Depends on" is the same search upstream. A maximum depth (`--hops`, Max depth) stops the search early.
-
-### Paths between two objects
-
-Path mode first looks for a dependency path, in one direction then in the other. If there is none, it looks for any link without the context layer, then with it (a shared site or contact links almost everything, so it comes last). It lists the shortest paths first (`networkx.shortest_simple_paths`), up to the max paths and the max depth, either only the shortest ones or every path within the depth.
-
-### Failure simulation
+### Failure simulation, step by step
 
 1. **Power.** A powered object goes dark when every one of its power inputs is gone: failed supplier or failed cable. A device with an A feed and a B feed survives one panel.
 2. **Reachability.** The objects that reached a root before the failure and no longer reach one are isolated. Redundant uplinks keep a device up.
@@ -98,24 +138,79 @@ Path mode first looks for a dependency path, in one direction then in the other.
 5. **Services.** An interface is down with its device; a VLAN when every interface that carries it is down; a tunnel when every hub, a peer, or every spoke is down (degraded when some spokes are); an L2VPN when fewer than two terminations remain.
 6. **Contacts** of every failed or impacted object are listed with the reason to notify them.
 
-The single points of failure are the articulation points of the cabling graph, the power objects, and the single cables on a bridge, each ranked by the devices, VMs and services its failure takes down.
-
 ### Direct relations: the four storage patterns
 
-`discover_relations(obj)` works on any NetBox object, by introspection:
+`discover_relations(obj)` works on any NetBox object, by ORM introspection, without the graph:
 
 1. **Forward fields**: foreign keys, one-to-one and many-to-many fields, tags included, and generic foreign keys.
 2. **Reverse fields**: `obj._meta.related_objects` (interfaces of a device, VMs of a cluster...).
 3. **Generic relations stored as a content type and an id**: contact assignments, journal entries, image attachments, IP address assignments, cable terminations, tunnel terminations, L2VPN terminations, circuit terminations. For a device or a VM, the plugin also queries them on its components, so the IPs and cables of its interfaces show up with `via <interface>`.
 4. **Object and multi-object custom fields**: objects whose custom field points to this object, and objects this object points to.
 
-Each relation is classed **impact** or **context** by one readable mapping, `EDGE_CLASSES` in `relations.py`, keyed by the model on the other side of the relation. Change it to tune the classification.
+Each relation is classed **impact** or **context** by `EDGE_CLASSES` in `relations.py`, keyed by the model on the other side of the relation. Change this mapping to tune the classification.
 
 ## Change impact and failure are two different questions
 
 ![Change impact versus failure simulation on ncsu-coreswitch1](docs/change-vs-failure.drawio.svg)
 
 Change impact lists **exposure**: every asset that depends on the changed one, whatever the redundancy. It answers the CAB question "who must know, what must we watch". Failure simulation lists **outage**: only what loses every path to a root, after power, redundancy and service rules. The same core switch has 12 impacted assets on a change and none on a failure.
+
+## Filters and limits
+
+Change impact and Dependencies mode take three optional filters. **By default there is no limit**: every dependent asset at any depth.
+
+| Filter | Effect | Impact tab and explorer | API parameter | Command option |
+|--------|--------|-------------------------|---------------|----------------|
+| Target types | Keep only these types in the results. The search still goes through the other types, so a tunnel two hops away through an interface is found, and its path shows the interface. | Target types | `types=tunnel,ipaddress` | `--types tunnel,ipaddress` |
+| Max depth | Stop the search after this many hops | Max depth | `max_depth=3` | `--max-depth 3` (or `--hops 3`) |
+| Max results | Keep only the closest results, by hops then by name, and say that the list was cut | Max results | `max_results=50` | `--max-results 50` |
+
+Types accept the model label (`vpn.tunnel`) or its short name (`tunnel`, `ipaddress`, `virtualmachine`, `powerfeed`...), and the aliases `vm`, `ip`, `feed`, `panel` and `network`.
+
+Example: only the tunnels that depend on the hub router, within 3 hops:
+
+```text
+$ manage.py blast_radius dmi01-scranton-rtr01 --types tunnel --max-depth 3
+Change on device dmi01-scranton-rtr01
+
+Impacted by the change (1)
+  Tunnels (1)
+    2  DMVPN-DM   via dmi01-scranton-rtr01 Tunnel0
+
+Depends on (0)
+
+Contacts to notify (3)
+  Dwight Schrute: Operational contact of device dmi01-scranton-rtr01; Operational contact of site DM-Scranton
+  Michael Scott: Administrative contact of site DM-Scranton; Administrative contact of tunnel DMVPN-DM
+  Pamela Halpert: Administrative contact of site DM-Scranton
+```
+
+The same filters on the Impact tab: `/dcim/devices/9/impact/?target_types=vpn.tunnel&max_depth=3`.
+
+The filters apply to both lists, "impacted by the change" and "depends on". The contacts follow the shown results.
+
+Path mode is different: it lists paths, and the number of paths between two objects can grow very fast with the depth. It keeps a default of 10 hops and 10 paths, which you can raise.
+
+## Performance
+
+Measured on the demo data (74 devices, 184 VMs, 450 graph nodes), NetBox 4.7.5 from source, Python 3.13, warm process:
+
+| Step | Time | SQL queries |
+|------|------|-------------|
+| `build_graph()` | 310 ms | 192 |
+| `dependency_graph()` and roots | 5 ms | 0 |
+| Change impact of the hub router (47 results) | 6 ms | 0 |
+| Change impact, max depth 1 | 2 ms | 0 |
+| Path mode, every path within 10 hops | 15 ms | 0 |
+| Failure simulation | 12 ms | 0 |
+| Single points of failure (one simulation per candidate) | 460 ms | 0 |
+
+What this means:
+
+- **The build is the cost, the query is not.** On this data, max depth and max results save a few milliseconds of computation. What they save is the size of the answer: fewer rows, a lighter JSON response, and above all a smaller graph for the browser to draw, which is the first thing that becomes slow on a large answer.
+- **On a large network, max depth also bounds the search.** Without it, a change impact visits the whole connected part of the graph below the source.
+- **The power layer is the slowest build step**: one query per cabled power port, because each `CablePath` resolves its destination on its own. A prefetch would remove most of these queries.
+- **The single points of failure page runs one simulation per candidate**, so its cost grows with the number of articulation points and power objects.
 
 ## Close to Infrahub Graph Traversal
 
@@ -130,18 +225,19 @@ The Dependency explorer follows the two modes of Infrahub Graph Traversal (Infra
 | The schema decides which relationships to follow | The layers decide, and cables are oriented from the roots |
 | Exposure, not impact | Change impact is exposure; failure simulation adds the redundancy rules that Infrahub leaves to custom checks |
 | Branch and time on every edge | Not available: the graph is the current state of NetBox |
+| Graph database (Neo4j), traversal in Cypher | Relational database, graph rebuilt in Python on each request |
 
 ## User interface
 
 | Page | URL | Content |
 |------|-----|---------|
-| Impact tab | `/<object>/impact/` on devices, interfaces, circuits, provider networks, power panels and feeds, clusters, VMs, VM interfaces, tunnels, L2VPNs, VLANs, IP addresses | Change impact with the dependency graph, impacted assets with their paths, what the object depends on, contacts to notify; buttons to simulate a failure and to open the explorer |
+| Impact tab | `/<object>/impact/` on devices, interfaces, circuits, provider networks, power panels and feeds, clusters, VMs, VM interfaces, tunnels, L2VPNs, VLANs, IP addresses | Filter bar (target types, max depth, max results), change impact with the dependency graph, impacted assets with their paths, what the object depends on, contacts to notify; buttons to simulate a failure and to open the explorer |
 | Dependencies tab | `/<object>/dependencies/` on 14 models | Direct relations, impact and context columns, with the storage pattern of each |
 | Dependency explorer | `/plugins/blast-radius/explorer/` | Dependencies mode and Path mode |
 | What if | `/plugins/blast-radius/what-if/` | Select devices, power panels, power feeds, circuits and cables, and simulate their failure |
 | Single points of failure | `/plugins/blast-radius/single-points-of-failure/` | Ranked list, filter by site, sort by devices, VMs or services, link to the simulation |
 
-The explorer, the What if page and the SPOF page are in the Plugins menu, under Blast Radius. The graphs use [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN).
+The explorer, the What if page and the SPOF page are in the Plugins menu, under Blast Radius. The graphs use [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN). Select a result row to highlight its path; select a node to open the object.
 
 ## REST API
 
@@ -149,32 +245,56 @@ All endpoints are read-only and return JSON. Objects are named by their key, `ap
 
 | Endpoint | Answer |
 |----------|--------|
-| `GET /api/plugins/blast-radius/devices/<id>/impact/` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph |
-| `GET /api/plugins/blast-radius/impact/?object=<key>&hops=<n>` | Change impact of any object of the graph |
-| `GET /api/plugins/blast-radius/dependencies/?source=<key>&types=<label,...>&direction=downstream\|upstream\|any&max_depth=<n>&max_results=<n>` | Dependencies mode |
-| `GET /api/plugins/blast-radius/path/?a=<key>&b=<key>&max_hops=<n>&max_paths=<n>&shortest=true\|false` | Path mode |
+| `GET /api/plugins/blast-radius/devices/<id>/impact/?types=&max_depth=&max_results=` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
+| `GET /api/plugins/blast-radius/impact/?object=<key>&types=&max_depth=&max_results=` | Change impact of any object of the graph |
+| `GET /api/plugins/blast-radius/dependencies/?source=<key>&types=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
+| `GET /api/plugins/blast-radius/path/?a=<key>&b=<key>&max_hops=10&max_paths=10&shortest=true\|false` | Path mode |
 | `GET /api/plugins/blast-radius/devices/<id>/failure/` | Failure simulation of a device |
 
 ```bash
 curl -s -H "Authorization: Bearer nbt_<key>.<token>" \
-  "http://localhost:8000/api/plugins/blast-radius/dependencies/?source=dcim.powerfeed:51&types=virtualization.virtualmachine"
+  "http://localhost:8000/api/plugins/blast-radius/impact/?object=dcim.device:9&types=tunnel&max_depth=3"
 ```
 
 ## Command line
 
 ```bash
-manage.py blast_radius dmi01-scranton-rtr01                      # change impact of a device
-manage.py blast_radius --hops 2 feed:"Scranton Feed A"           # change impact, 2 hops at most
-manage.py blast_radius --failure circuit:KKDG4923 circuit:1002840283   # failure of several objects
+manage.py blast_radius dmi01-scranton-rtr01                          # change impact of a device
+manage.py blast_radius dmi01-scranton-rtr01 --types tunnel --max-depth 3
+manage.py blast_radius feed:"Scranton Feed A" --types vm --max-results 10
+manage.py blast_radius --failure circuit:KKDG4923 circuit:1002840283  # failure of several objects
 manage.py blast_radius --path ncsu117-distswitch1 ncsu128-distswitch1  # paths between two objects
-manage.py blast_radius --path --all-paths --hops 10 A B          # every path within 10 hops
-manage.py blast_radius --relations dmi01-scranton-rtr01          # direct relations
-manage.py blast_radius --spof --site DM-Scranton                 # single points of failure
-manage.py blast_radius_inventory                                 # what the data contains, per layer
-manage.py seed_blast_radius_demo                                 # add the demo objects (idempotent)
+manage.py blast_radius --path --all-paths --hops 10 A B              # every path within 10 hops
+manage.py blast_radius --relations dmi01-scranton-rtr01              # direct relations
+manage.py blast_radius --spof --site DM-Scranton                     # single points of failure
+manage.py blast_radius_inventory                                     # what the data contains, per layer
+manage.py seed_blast_radius_demo                                     # add the demo objects (idempotent)
 ```
 
 A bare name is a device. Other objects take a prefix: `panel:`, `feed:`, `circuit:` (circuit ID), `network:` (provider network), `cable:` (cable ID), `cluster:`, `vm:`, `tunnel:`, `l2vpn:`, `vlan:` (VLAN ID).
+
+## Use it from Python
+
+In `manage.py nbshell`, a script or a custom check:
+
+```python
+from dcim.models import Device
+from netbox_blast_radius.impact import Direction, Explorer, Limits, resolve_types
+from netbox_blast_radius.simulation import simulate_failure
+
+explorer = Explorer()                       # builds the graph once
+router = Device.objects.get(name="dmi01-scranton-rtr01")
+
+impact = explorer.change_impact(router, Limits(max_depth=3, target_models=resolve_types(["tunnel"])))
+for item in impact.dependents:
+    print(item.hops, item.asset.name, [step.asset.name for step in item.path])
+
+vms = explorer.dependencies_of(router, Direction.DOWNSTREAM, Limits(target_models=resolve_types(["vm"])))
+paths = explorer.paths_between(router, Device.objects.get(name="dmi01-akron-rtr01"), shortest_only=False)
+report = simulate_failure([router], explorer.graph)   # reuse the same graph
+```
+
+Reuse one `Explorer` for several questions: the graph is built only once.
 
 ## Configuration
 
@@ -232,21 +352,47 @@ cd /path/to/netbox/netbox
 python manage.py test netbox_blast_radius --keepdb
 ```
 
-26 tests cover relation discovery (the four patterns), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the Dependencies endpoint with a type filter, and permissions (no view permission, hidden objects).
+28 tests cover relation discovery (the four patterns), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), the filters (max depth, max results with the cut flag, target types that keep the path objects in the graph), type names, paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the API, and permissions (no view permission, hidden objects).
 
 ## Permissions
 
 The analyses run on all NetBox data, so the answer is correct. Every page and endpoint then shows only the objects the user may view, with NetBox object permissions (`restrict(user, "view")`). A path step that the user may not view is shown as a hidden object, so the path keeps its length. The tabs need the view permission of their model; the plugin pages need `dcim.view_device`.
 
-## Limits
+## Limits of this PoC
 
-- A dependency that NetBox does not hold does not exist for the plugin: routing sessions, underlay paths of an overlay, application dependencies.
-- The answer is as good as the cabling: incomplete cable paths, uncabled devices and power ports without cables change it.
-- Roots are a design choice made in the configuration.
-- Change impact is exposure, not outage.
-- The graph is rebuilt on each request (0.3 s on the demo data). Larger instances need a cache refreshed on change events, or a graph database such as Apache AGE.
+This plugin is a proof of concept. It shows that NetBox already holds enough data to answer "what does a change on this asset impact", and how the answer could look. It is not ready for production. Know these limits before you use an answer.
 
-[DEMO.md](DEMO.md#limits-and-next-steps) has the full list and the next steps.
+**The answer is only as good as the model.**
+
+- A dependency that NetBox does not hold does not exist for the plugin: BGP sessions, IGP adjacencies, MPLS LSPs, the underlay path of an overlay, application dependencies between VMs. The DMVPN tunnel rides on the Internet circuits, but nothing in NetBox says so.
+- The physical layer comes from traced cable paths. An incomplete path, an uncabled device or a missing patch panel changes the answer. A device with no cabled power port is assumed always powered.
+- LAGs, virtual chassis, FHRP groups, modules and console ports are not modeled as dependencies or as redundancy. Wireless links, virtual circuits and front-to-rear port mappings inside a device are not followed beyond what the cable path already holds.
+- Interfaces exist in the graph only when an IP, a tunnel, an L2VPN or a VLAN uses them. The physical layer is drawn between devices, not between interfaces.
+
+**The orientation is a design choice.**
+
+- Roots come from the configuration. A wrong root gives wrong directions on the cables, so wrong impacts and wrong failures.
+- A cable between two objects at the same distance from every root (a link between two peers) gets no direction, so neither end depends on the other.
+- A change can loop back: a branch router depends on its MPLS circuit, and the circuit also depends on the router through the Internet root. Both directions are true from the network point of view, but they make "depends on" lists longer than a human would write.
+
+**Exposure is not outage.**
+
+- Change impact lists every dependent asset. Whether it breaks depends on redundancy (the failure simulation covers cabling, power, clusters and tunnels) and on things the plugin cannot see: protocol timers, application failover, maintenance windows.
+- The failure simulation has simple rules: a cluster survives while one host is up, whatever its capacity; an L2VPN is down below two terminations; a degraded circuit is only a notice.
+
+**Scale and freshness.**
+
+- The graph is rebuilt on each request: 310 ms and 192 queries on 450 nodes. On tens of thousands of devices, it needs a cache refreshed on change events (NetBox `EVENTS_PIPELINE` or a background job), or a graph database. Apache AGE keeps PostgreSQL and adds Cypher; it pays off when users write their own traversals, or when the graph must follow NetBox branches.
+- The single points of failure page runs one simulation per candidate and does not scale beyond a few thousand candidates.
+- The graph has no time and no branch: it cannot tell the impact of a planned change in a `netbox-branching` branch, as Infrahub does.
+
+**Engineering shortcuts.**
+
+- Only NetBox 4.7 is tested, with the demo data. `get_default_template()` and the `_path` and `_site` cached fields are NetBox internals, not the public plugin API.
+- The Dependency explorer lists every graph node in its selects; on a large instance it needs a search API instead.
+- The type filter in the UI accepts the models of the graph only (13 types).
+
+[DEMO.md](DEMO.md#limits-and-next-steps) lists the next steps.
 
 ## Code layout
 
@@ -254,9 +400,10 @@ The analyses run on all NetBox data, so the answer is correct. Every page and en
 netbox_blast_radius/
   graph.py          build_graph(): the five layers, node and edge attributes, contacts to notify
   relations.py      discover_relations(), EDGE_CLASSES (impact or context)
-  impact.py         dependency graph, change impact, Dependencies mode, Path mode
+  impact.py         dependency graph, Limits, change impact, Dependencies mode, Path mode
   simulation.py     failure simulation, roots, single points of failure
   permissions.py    filters every answer by the objects the user may view
+  forms.py          filters of the Impact tab and the explorer, What if form
   views.py          tabs, explorer, What if and SPOF pages
   api/              REST endpoints
   management/       blast_radius, blast_radius_inventory, seed_blast_radius_demo
