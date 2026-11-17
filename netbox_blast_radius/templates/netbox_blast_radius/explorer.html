@@ -1,0 +1,76 @@
+{% extends 'generic/_base.html' %}
+{% load form_helpers %}
+
+{% block title %}Dependency explorer{% endblock %}
+
+{% block tabs %}
+  <ul class="nav nav-tabs">
+    <li class="nav-item"><a class="nav-link{% if mode == 'dependencies' %} active{% endif %}" href="?mode=dependencies">Dependencies</a></li>
+    <li class="nav-item"><a class="nav-link{% if mode == 'path' %} active{% endif %}" href="?mode=path">Path</a></li>
+  </ul>
+{% endblock tabs %}
+
+{% block content %}
+  <form method="get">
+    <input type="hidden" name="mode" value="{{ mode }}">
+    <div class="card">
+      <div class="card-body">
+        {% for field in form %}
+          {% render_field field %}
+        {% endfor %}
+        <div class="text-end">
+          <a href="?mode={{ mode }}" class="btn btn-outline-secondary">Reset</a>
+          <button type="submit" class="btn btn-primary">Search</button>
+        </div>
+      </div>
+    </div>
+  </form>
+
+  {% if reach %}
+    <div class="card">
+      <div class="card-body">
+        <strong>{{ reach.items|length }}</strong> object{{ reach.items|length|pluralize }} from <strong>{{ reach.source.name }}</strong> ({{ direction_label|lower }}){% if reach.truncated %}, <span class="text-warning">limited to the max results</span>{% endif %}.
+        {% for group_title, items in reach.groups %}
+          <span class="badge text-bg-secondary ms-1">{{ group_title }} <span class="badge text-bg-light ms-1">{{ items|length }}</span></span>
+        {% endfor %}
+      </div>
+    </div>
+    {% include 'netbox_blast_radius/inc/graph.html' with visual=reach.visual graph_title="Dependency graph" layout="tree" legend=dependencies_legend %}
+    {% include 'netbox_blast_radius/inc/asset_table.html' with title="Results" count=reach.items|length groups=reach.groups %}
+  {% endif %}
+
+  {% if connection %}
+    <div class="card">
+      <h2 class="card-header">Paths <span class="badge text-bg-primary rounded-pill">{{ connection.paths|length }}</span></h2>
+      <div class="card-body">
+        {% if connection.kind == "depends" %}
+          <strong>{{ connection.end.name }}</strong> depends on <strong>{{ connection.start.name }}</strong>: a change on {{ connection.start.name }} impacts {{ connection.end.name }}.
+        {% elif connection.kind == "linked" %}
+          Neither object depends on the other. They are linked by the paths below.
+        {% else %}
+          <span class="text-muted">No path within the max depth.</span>
+        {% endif %}
+      </div>
+      {% if connection.paths %}
+        <table class="table table-hover mb-0">
+          <thead><tr><th style="width: 6%">Hops</th><th>Path</th></tr></thead>
+          <tbody>
+            {% for path, keys in connection.rows %}
+              <tr data-path="{{ keys|join:',' }}">
+                <td>{{ path|length }}</td>
+                <td class="small">
+                  <a href="{{ connection.start.url }}" class="badge text-bg-red">{{ connection.start.name }}</a>
+                  {% for step in path %}
+                    <i class="mdi mdi-arrow-right text-muted"></i> <span class="text-muted">{{ step.relation }}</span> <i class="mdi mdi-arrow-right text-muted"></i>
+                    {% if step.asset.url %}<a href="{{ step.asset.url }}" class="badge text-bg-{% if forloop.last %}purple{% else %}secondary{% endif %}">{{ step.asset.name }}</a>{% else %}<span class="badge text-bg-light">{{ step.asset.name }}</span>{% endif %}
+                  {% endfor %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% endif %}
+    </div>
+    {% include 'netbox_blast_radius/inc/graph.html' with visual=connection.visual graph_title="Path graph" layout="tree" legend=path_legend height=440 %}
+  {% endif %}
+{% endblock content %}

@@ -1,0 +1,11 @@
+{% extends base_template %}
+
+{% block content %}
+  {% if what_if_url %}
+    <div class="text-end mb-3">
+      <a href="{{ what_if_url }}" class="btn btn-outline-primary"><i class="mdi mdi-flash-alert"></i> Simulate a failure</a>
+      <a href="{{ explorer_url }}" class="btn btn-outline-primary"><i class="mdi mdi-graph-outline"></i> Open in the explorer</a>
+    </div>
+  {% endif %}
+  {% include 'netbox_blast_radius/inc/change_impact.html' %}
+{% endblock content %}

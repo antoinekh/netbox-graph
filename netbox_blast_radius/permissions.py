@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from django.apps import apps
 
+from .impact import Asset, ChangeImpact, Connection, Reach
 from .relations import Relation
 from .simulation import ImpactReport, SinglePointOfFailure
 
@@ -32,14 +33,11 @@ def viewable_keys(user, keys: Iterable[str]) -> set[str]:
 def visible_report(report: ImpactReport, user) -> ImpactReport:
     """The simulation runs on all data; the user only sees the objects they may view."""
     allowed = viewable_keys(user, [impact.key for impact in [*report.failed, *report.impacted]])
-    nodes = [node for node in report.visual.get("nodes", ()) if node["id"] in allowed]
-    node_ids = {node["id"] for node in nodes}
-    edges = [edge for edge in report.visual.get("edges", ()) if edge["source"] in node_ids and edge["target"] in node_ids]
     return replace(
         report,
         failed=[impact for impact in report.failed if impact.key in allowed],
         impacted=[impact for impact in report.impacted if impact.key in allowed],
-        visual={"nodes": nodes, "edges": edges},
+        visual=_visible_visual(report.visual, allowed),
     )
 
 
@@ -51,3 +49,36 @@ def visible_relations(relations: list[Relation], user) -> list[Relation]:
 def visible_spofs(spofs: list[SinglePointOfFailure], user) -> list[SinglePointOfFailure]:
     allowed = viewable_keys(user, [spof.key for spof in spofs])
     return [replace(spof, report=visible_report(spof.report, user)) for spof in spofs if spof.key in allowed]
+
+
+def visible_change_impact(impact: ChangeImpact, user) -> ChangeImpact:
+    items = [*impact.dependents, *impact.dependencies]
+    allowed = viewable_keys(user, [impact.source.key, *(i.asset.key for i in items), *(c.key for c, _ in impact.contacts)])
+    return replace(
+        impact,
+        dependents=[i for i in impact.dependents if i.asset.key in allowed],
+        dependencies=[i for i in impact.dependencies if i.asset.key in allowed],
+        contacts=[(c, reason) for c, reason in impact.contacts if c.key in allowed],
+        visual=_visible_visual(impact.visual, allowed),
+    )
+
+
+def visible_connection(connection: Connection, user) -> Connection:
+    """A path keeps its length, but a step the user may not view is shown as a hidden object."""
+    allowed = viewable_keys(user, [step.asset.key for path in connection.paths for step in path])
+    hidden = Asset(key="", model="", verbose_name="object", name="hidden object", url="", site="")
+    paths = tuple(tuple(step if step.asset.key in allowed else replace(step, asset=hidden) for step in path) for path in connection.paths)
+    start = {connection.start.key} if connection.start else set()
+    return replace(connection, paths=paths, visual=_visible_visual(connection.visual, allowed | start))
+
+
+def visible_reach(reach: Reach, user) -> Reach:
+    allowed = viewable_keys(user, [reach.source.key, *(key for item in reach.items for key in item.keys)])
+    return replace(reach, items=[i for i in reach.items if i.asset.key in allowed], visual=_visible_visual(reach.visual, allowed))
+
+
+def _visible_visual(visual: dict, allowed: set[str]) -> dict:
+    nodes = [node for node in visual.get("nodes", ()) if node["id"] in allowed]
+    node_ids = {node["id"] for node in nodes}
+    edges = [edge for edge in visual.get("edges", ()) if edge["source"] in node_ids and edge["target"] in node_ids]
+    return {**visual, "nodes": nodes, "edges": edges}

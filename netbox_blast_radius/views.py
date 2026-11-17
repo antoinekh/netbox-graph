@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from circuits.models import Circuit
+from circuits.models import Circuit, ProviderNetwork
 from dcim.models import Cable, Device, Interface, PowerFeed, PowerPanel, Site
 from django.apps import apps
 from django.contrib.auth.mixins import PermissionRequiredMixin
@@ -12,11 +12,21 @@ from ipam.models import VLAN, IPAddress
 from netbox.views import generic
 from tenancy.models import Contact
 from utilities.views import ViewTab, get_default_template, register_model_view
-from virtualization.models import Cluster, VirtualMachine
+from virtualization.models import Cluster, VirtualMachine, VMInterface
 from vpn.models import L2VPN, Tunnel
 
-from .forms import WHAT_IF_FIELDS, WhatIfForm
-from .permissions import visible_relations, visible_report, visible_spofs
+from .forms import WHAT_IF_FIELDS, DependenciesForm, PathForm, WhatIfForm
+from .graph import node_key
+from .impact import DIRECTION_LABELS, Direction, Explorer
+from .permissions import (
+    viewable_keys,
+    visible_change_impact,
+    visible_connection,
+    visible_reach,
+    visible_relations,
+    visible_report,
+    visible_spofs,
+)
 from .relations import EdgeClass, Relation, discover_relations
 from .simulation import ImpactReport, SinglePointOfFailure, simulate_failure, single_points_of_failure
 
@@ -45,17 +55,66 @@ def report_sections(report: ImpactReport) -> list[tuple[str, list[ResultGroup]]]
 
 def report_context(report: ImpactReport, user) -> dict:
     report = visible_report(report, user)
-    return {"report": report, "sections": report_sections(report)}
+    return {"report": report, "sections": report_sections(report), "failure_legend": FAILURE_LEGEND}
 
 
-@register_model_view(Device, "blast_radius", path="blast-radius")
-class DeviceBlastRadiusView(generic.ObjectView):
-    queryset = Device.objects.all()
-    template_name = "netbox_blast_radius/device_blast_radius.html"
-    tab = ViewTab(label="Blast radius", permission="dcim.view_device", weight=3000)
+FAILURE_LEGEND = (("failed", "#d63939"), ("down", "#f76707"), ("degraded", "#f59f00"), ("healthy neighbour", "#74b816"))
+IMPACT_LEGEND = (("changed object", "#d63939"), ("impacted by the change", "#f76707"), ("depends on", "#0ca678"))
+PATH_LEGEND = (("from", "#d63939"), ("to", "#ae3ec9"), ("on a path", "#868e96"))
+DEPENDENCIES_LEGEND = (("source", "#d63939"), ("result", "#ae3ec9"), ("on a path", "#868e96"))
+
+
+def change_impact_context(explorer: Explorer, obj, user, max_hops: int | None = None) -> dict:
+    impact = visible_change_impact(explorer.change_impact(obj, max_hops), user)
+    return {
+        "impact": impact,
+        "dependent_groups": impact.groups(impact.dependents),
+        "dependency_groups": impact.groups(impact.dependencies),
+        "impact_legend": IMPACT_LEGEND,
+    }
+
+
+def explorer_url(key: str) -> str:
+    return f"{reverse('plugins:netbox_blast_radius:explorer')}?{urlencode({'mode': 'dependencies', 'source': key})}"
+
+
+def what_if_url(model: str, pk: int) -> str | None:
+    if model not in WHAT_IF_FIELDS:
+        return None
+    return f"{reverse('plugins:netbox_blast_radius:what_if')}?{urlencode({WHAT_IF_FIELDS[model]: pk})}"
+
+
+class ImpactView(generic.ObjectView):
+    template_name = "netbox_blast_radius/object_impact.html"
 
     def get_extra_context(self, request, instance):
-        return report_context(simulate_failure([instance]), request.user)
+        explorer = Explorer()
+        context = {"base_template": get_default_template(instance)}
+        if explorer.contains(instance):
+            context.update(change_impact_context(explorer, instance, request.user))
+            context["what_if_url"] = what_if_url(instance._meta.label_lower, instance.pk)
+            context["explorer_url"] = explorer_url(node_key(instance))
+        return context
+
+
+IMPACT_MODELS = (Device, Interface, Circuit, ProviderNetwork, PowerPanel, PowerFeed, Cluster, VirtualMachine, VMInterface, Tunnel, L2VPN, VLAN, IPAddress)
+
+
+def register_tab(view: type, model: type, name: str, label: str, weight: int) -> None:
+    """Attach a tab to a core model; one subclass per model because a view serves a single queryset."""
+    view_class = type(
+        f"{model.__name__}{view.__name__}",
+        (view,),
+        {
+            "queryset": model.objects.all(),
+            "tab": ViewTab(label=label, permission=f"{model._meta.app_label}.view_{model._meta.model_name}", weight=weight),
+        },
+    )
+    register_model_view(model, name, path=name)(view_class)
+
+
+for impact_model in IMPACT_MODELS:
+    register_tab(ImpactView, impact_model, "impact", "Impact", 3000)
 
 
 @dataclass
@@ -100,19 +159,7 @@ class DependenciesView(generic.ObjectView):
 DEPENDENCY_MODELS = (Device, Interface, Cable, PowerFeed, PowerPanel, Site, Circuit, Cluster, VirtualMachine, Tunnel, L2VPN, VLAN, IPAddress, Contact)
 
 for dependency_model in DEPENDENCY_MODELS:
-    view_class = type(
-        f"{dependency_model.__name__}DependenciesView",
-        (DependenciesView,),
-        {
-            "queryset": dependency_model.objects.all(),
-            "tab": ViewTab(
-                label="Dependencies",
-                permission=f"{dependency_model._meta.app_label}.view_{dependency_model._meta.model_name}",
-                weight=3010,
-            ),
-        },
-    )
-    register_model_view(dependency_model, "dependencies", path="dependencies")(view_class)
+    register_tab(DependenciesView, dependency_model, "dependencies", "Dependencies", 3010)
 
 
 SPOF_COLUMNS = (("name", "Object"), ("kind", "Kind"), ("site", "Site"), ("devices", "Devices"), ("vms", "VMs"), ("services", "Services"))
@@ -135,10 +182,8 @@ class SpofRow:
         return ", ".join(impact.name for impact in self.spof.report.impacted if impact.model == "dcim.device")
 
     @property
-    def what_if_url(self) -> str:
-        field = WHAT_IF_FIELDS[self.spof.model]
-        pk = self.spof.key.split(":")[1]
-        return f"{reverse('plugins:netbox_blast_radius:what_if')}?{urlencode({field: pk})}"
+    def what_if_url(self) -> str | None:
+        return what_if_url(self.spof.model, int(self.spof.key.split(":")[1]))
 
 
 class SinglePointsOfFailureView(PermissionRequiredMixin, View):
@@ -167,3 +212,48 @@ class WhatIfView(PermissionRequiredMixin, View):
             context.update(report_context(simulate_failure(selected), request.user))
         return render(request, "netbox_blast_radius/what_if.html", context)
 
+
+
+class ExplorerView(PermissionRequiredMixin, View):
+    """Infrahub-like graph traversal: everything of some types behind an object, or every path between two objects."""
+
+    permission_required = "dcim.view_device"
+
+    def get(self, request):
+        explorer = Explorer()
+        allowed = viewable_keys(request.user, explorer.dependencies.nodes)
+        objects = [(group, [(key, label) for key, label in items if key in allowed]) for group, items in explorer.choices()]
+        objects = [(group, items) for group, items in objects if items]
+        mode = "path" if request.GET.get("mode") == "path" else "dependencies"
+        data = request.GET if "source" in request.GET else None
+        context = {"mode": mode}
+
+        if mode == "path":
+            form = PathForm(data, objects=objects)
+            if form.is_valid():
+                connection = explorer.paths_between(
+                    explorer.resolve(form.cleaned_data["source"]),
+                    explorer.resolve(form.cleaned_data["destination"]),
+                    max_hops=form.cleaned_data["max_depth"] or 10,
+                    max_paths=form.cleaned_data["max_paths"] or 10,
+                    shortest_only=form.cleaned_data["paths"] != "all",
+                )
+                context.update({"connection": visible_connection(connection, request.user), "path_legend": PATH_LEGEND})
+        else:
+            form = DependenciesForm(data, objects=objects)
+            if form.is_valid():
+                direction = Direction(form.cleaned_data["direction"] or Direction.DOWNSTREAM)
+                reach = explorer.dependencies_of(
+                    explorer.resolve(form.cleaned_data["source"]),
+                    direction=direction,
+                    target_models=set(form.cleaned_data["target_types"]),
+                    max_hops=form.cleaned_data["max_depth"],
+                    max_results=form.cleaned_data["max_results"],
+                )
+                context.update({
+                    "reach": visible_reach(reach, request.user),
+                    "direction_label": DIRECTION_LABELS[direction],
+                    "dependencies_legend": DEPENDENCIES_LEGEND,
+                })
+        context["form"] = form
+        return render(request, "netbox_blast_radius/explorer.html", context)

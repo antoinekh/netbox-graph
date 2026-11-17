@@ -10,6 +10,7 @@ from utilities.testing.utils import create_test_device
 from vpn.choices import TunnelTerminationRoleChoices
 from vpn.models import Tunnel, TunnelTermination
 
+from netbox_blast_radius.impact import Explorer
 from netbox_blast_radius.relations import EdgeClass, RelationKind, discover_relations
 from netbox_blast_radius.simulation import State, simulate_failure
 
@@ -109,6 +110,39 @@ class RedundancyTest(TestCase):
         self.assertEqual(impacted_names(report, "dcim.device"), {"leaf"})
 
 
+class ChangeImpactTest(RedundancyTest):
+    """Same topology as the failure tests: a change ignores redundancy, a failure does not."""
+
+    def dependent_names(self, obj) -> set[str]:
+        return {item.asset.name for item in Explorer().change_impact(obj).dependents if item.asset.model == "dcim.device"}
+
+    def test_change_on_one_core_impacts_dual_homed_device(self):
+        self.assertEqual(self.dependent_names(self.core1), {"access", "leaf"})
+
+    def test_change_on_a_leaf_impacts_nothing_upstream(self):
+        impact = Explorer().change_impact(self.leaf)
+
+        self.assertEqual(impact.dependents, [])
+        self.assertEqual({item.asset.name for item in impact.dependencies}, {"access", "core1", "core2"})
+
+    def test_impacted_asset_keeps_the_path_that_explains_it(self):
+        leaf = next(item for item in Explorer().change_impact(self.core1).dependents if item.asset.name == "leaf")
+
+        self.assertEqual([step.asset.name for step in leaf.path], ["access", "leaf"])
+
+    def test_path_between_dependent_objects_is_oriented(self):
+        connection = Explorer().paths_between(self.leaf, self.core1)
+
+        self.assertEqual(connection.kind, "depends")
+        self.assertEqual((connection.start.name, connection.end.name), ("core1", "leaf"))
+
+    def test_path_between_independent_objects_is_a_link(self):
+        connection = Explorer().paths_between(self.core1, self.core2)
+
+        self.assertEqual(connection.kind, "linked")
+        self.assertEqual(connection.end.name, "core2")
+
+
 class TunnelPropagationTest(TestCase):
     """One hub-and-spoke tunnel (hub, spoke1, spoke2) and one peer tunnel (spoke1, spoke2)."""
 
@@ -131,6 +165,20 @@ class TunnelPropagationTest(TestCase):
         states = self.tunnel_states(simulate_failure([self.hub]))
 
         self.assertEqual(states, {"dmvpn": State.DOWN})
+
+    def dependent_names(self, obj) -> set[str]:
+        return {item.asset.name for item in Explorer().change_impact(obj).dependents}
+
+    def test_change_on_hub_reaches_every_spoke(self):
+        self.assertTrue({"spoke1 Tunnel0", "spoke2 Tunnel0", "dmvpn"} <= self.dependent_names(self.hub))
+
+    def test_change_on_spoke_reaches_the_tunnel_and_its_peer_but_not_other_spokes(self):
+        names = self.dependent_names(self.spoke1)
+
+        self.assertIn("dmvpn", names)
+        self.assertIn("spoke2 Tunnel1", names)
+        self.assertNotIn("spoke2 Tunnel0", names)
+        self.assertNotIn("hub Tunnel0", names)
 
     def test_spoke_down_only_degrades_the_hub_tunnel(self):
         states = self.tunnel_states(simulate_failure([self.spoke1]))
@@ -173,10 +221,10 @@ class ImpactApiPermissionTest(TestCase):
     def test_requires_view_permission(self):
         self.assertEqual(self.client.get(self.url()).status_code, 403)
 
-    def test_returns_the_report_with_view_permission(self):
+    def test_returns_the_change_impact_with_view_permission(self):
         self.add_permissions("dcim.view_device")
 
         response = self.client.get(self.url())
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([item["name"] for item in response.json()["failed"]], ["router"])
+        self.assertEqual(response.json()["source"]["name"], "router")

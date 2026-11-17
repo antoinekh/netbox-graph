@@ -1,0 +1,29 @@
+{% if impact %}
+  <div class="card">
+    <h2 class="card-header">Summary</h2>
+    <div class="card-body">
+      {% for group_title, items in dependent_groups %}
+        <span class="badge text-bg-secondary me-1 mb-1">{{ group_title|capfirst }} <span class="badge text-bg-light ms-1">{{ items|length }}</span></span>
+      {% empty %}
+        <span class="text-muted">No other asset depends on {{ impact.source.name }}.</span>
+      {% endfor %}
+    </div>
+  </div>
+  {% include 'netbox_blast_radius/inc/graph.html' with visual=impact.visual graph_title="Dependency graph" layout="tree" legend=impact_legend %}
+  {% include 'netbox_blast_radius/inc/asset_table.html' with title="Impacted by a change" count=impact.dependents|length groups=dependent_groups %}
+  {% include 'netbox_blast_radius/inc/asset_table.html' with title="Depends on" count=impact.dependencies|length groups=dependency_groups %}
+  <div class="card">
+    <h2 class="card-header">Contacts to notify <span class="badge text-bg-primary rounded-pill">{{ impact.contacts|length }}</span></h2>
+    <table class="table table-hover mb-0">
+      <tbody>
+        {% for contact, reason in impact.contacts %}
+          <tr><td style="width: 24%"><a href="{{ contact.url }}">{{ contact.name }}</a></td><td>{{ reason }}</td></tr>
+        {% empty %}
+          <tr><td class="text-muted">None</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <div class="card"><div class="card-body text-muted">{{ object }} is not part of the dependency graph.</div></div>
+{% endif %}

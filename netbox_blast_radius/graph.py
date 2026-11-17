@@ -270,3 +270,18 @@ def _add_context_layer(graph: nx.MultiDiGraph) -> None:
             continue
         add_edge(graph, add_node(graph, assignment.contact), target_key, Layer.CONTEXT, "tenancy.contactassignment",
                  role=str(assignment.role) if assignment.role else "")
+
+
+def contacts_for(graph: nx.MultiDiGraph, keys: set[str]) -> dict[str, str]:
+    """Contacts of the given objects and of the sites of the given devices, with the reason to notify each one."""
+    concerned = set(keys)
+    for site, device, _ in layer_edges(graph, Layer.CONTEXT):
+        if device in keys and graph.nodes[site]["model"] == "dcim.site":
+            concerned.add(site)
+
+    reasons: dict[str, list[str]] = defaultdict(list)
+    for contact, target, data in layer_edges(graph, Layer.CONTEXT):
+        if data["relation"] == "tenancy.contactassignment" and target in concerned:
+            role = f"{data['role']} contact" if data["role"] else "contact"
+            reasons[contact].append(f"{role} of {graph.nodes[target]['verbose_name']} {graph.nodes[target]['name']}")
+    return {contact: "; ".join(sorted(lines)) for contact, lines in reasons.items()}

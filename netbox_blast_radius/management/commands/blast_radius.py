@@ -3,8 +3,12 @@ from dcim.models import Cable, Device, PowerFeed, PowerPanel
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
 from django.db import models
+from ipam.models import VLAN
+from virtualization.models import Cluster, VirtualMachine
+from vpn.models import L2VPN, Tunnel
 
 from ...graph import build_graph
+from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset
 from ...relations import EdgeClass, discover_relations
 from ...simulation import ImpactReport, simulate_failure, single_points_of_failure
 
@@ -16,29 +20,44 @@ PREFIXES: dict[str, tuple[type[models.Model], str]] = {
     "circuit": (Circuit, "cid"),
     "network": (ProviderNetwork, "name"),
     "cable": (Cable, "pk"),
+    "cluster": (Cluster, "name"),
+    "vm": (VirtualMachine, "name"),
+    "tunnel": (Tunnel, "name"),
+    "l2vpn": (L2VPN, "name"),
+    "vlan": (VLAN, "pk"),
 }
 
 
 class Command(BaseCommand):
-    help = "Print what breaks if the given objects fail, the dependencies of an object, or the single points of failure"
+    help = "Print what a change on an object impacts, what breaks if objects fail, how two objects are linked, or the SPOFs"
 
     def add_arguments(self, parser) -> None:
         parser.add_argument("objects", nargs="*", help="device names, or prefix:name with prefix in " + ", ".join(PREFIXES))
-        parser.add_argument("--dependencies", action="store_true", help="list what the (single) object is linked to")
+        parser.add_argument("--hops", type=int, help="stop the change impact after this many hops")
+        parser.add_argument("--failure", action="store_true", help="simulate the failure of the objects (redundancy-aware)")
+        parser.add_argument("--path", action="store_true", help="show how the two objects are linked")
+        parser.add_argument("--all-paths", action="store_true", help="with --path, list every path within --hops, not only the shortest")
+        parser.add_argument("--relations", action="store_true", help="list the direct relations of the object")
         parser.add_argument("--spof", action="store_true", help="list the single points of failure")
         parser.add_argument("--site", help="with --spof, keep only this site")
 
     def handle(self, *args, **options) -> None:
+        objects = [self.resolve(name) for name in options["objects"]]
         if options["spof"]:
             self.print_spofs(options["site"])
-        elif options["dependencies"]:
-            if len(options["objects"]) != 1:
-                raise CommandError("--dependencies takes exactly one object")
-            self.print_dependencies(self.resolve(options["objects"][0]))
-        elif options["objects"]:
-            self.print_report(simulate_failure([self.resolve(name) for name in options["objects"]]))
+        elif options["failure"] and objects:
+            self.print_report(simulate_failure(objects))
+        elif options["path"]:
+            if len(objects) != 2:
+                raise CommandError("--path takes exactly two objects")
+            self.print_connection(Explorer().paths_between(*objects, max_hops=options["hops"] or 10, shortest_only=not options["all_paths"]))
+        elif len(objects) == 1:
+            if options["relations"]:
+                self.print_relations(objects[0])
+            else:
+                self.print_change_impact(Explorer().change_impact(objects[0], options["hops"]))
         else:
-            raise CommandError("give at least one object, or --spof")
+            raise CommandError("give one object (change impact), objects with --failure, two with --path, or --spof")
 
     def resolve(self, name: str) -> models.Model:
         prefix, _, value = name.rpartition(":") if name.split(":")[0] in PREFIXES else ("device", "", name)
@@ -61,9 +80,40 @@ class Command(BaseCommand):
                     site = f" [{impact.site}]" if impact.site else ""
                     self.stdout.write(f"    {impact.state.value:8} {impact.name}{site}: {impact.reason}")
 
-    def print_dependencies(self, obj: models.Model) -> None:
+    def print_assets(self, title: str, impact: ChangeImpact, items: list[ImpactedAsset]) -> None:
+        self.stdout.write(self.style.MIGRATE_HEADING(f"\n{title} ({len(items)})"))
+        for group_title, group in impact.groups(items):
+            self.stdout.write(f"  {group_title} ({len(group)})")
+            for item in group:
+                path = " > ".join(step.asset.name for step in item.path[:-1])
+                via = f"   via {path}" if path else ""
+                self.stdout.write(f"    {item.hops}  {item.asset.name}{via}")
+
+    def print_change_impact(self, impact: ChangeImpact) -> None:
+        self.stdout.write(self.style.MIGRATE_HEADING(f"Change on {impact.source.verbose_name} {impact.source.name}"))
+        self.print_assets("Impacted by the change", impact, impact.dependents)
+        self.print_assets("Depends on", impact, impact.dependencies)
+        self.stdout.write(self.style.MIGRATE_HEADING(f"\nContacts to notify ({len(impact.contacts)})"))
+        for contact, reason in impact.contacts:
+            self.stdout.write(f"  {contact.name}: {reason}")
+
+    def print_connection(self, connection: Connection) -> None:
+        if connection.kind == "none":
+            self.stdout.write("No link between these objects.")
+            return
+        if connection.kind == "depends":
+            self.stdout.write(f"{connection.end.name} depends on {connection.start.name} ({len(connection.paths)} path(s)):")
+        else:
+            self.stdout.write(f"Neither object depends on the other; they are linked by {len(connection.paths)} path(s):")
+        for index, path in enumerate(connection.paths, start=1):
+            self.stdout.write(f"\n  path {index}, {len(path)} hops: {connection.start.name}")
+            for step in path:
+                label = f" ({step.label})" if step.label else ""
+                self.stdout.write(f"    -> {step.relation}{label}: {step.asset.name}")
+
+    def print_relations(self, obj: models.Model) -> None:
         relations = discover_relations(obj)
-        self.stdout.write(self.style.MIGRATE_HEADING(f"Dependencies of {obj._meta.verbose_name} {obj}"))
+        self.stdout.write(self.style.MIGRATE_HEADING(f"Relations of {obj._meta.verbose_name} {obj}"))
         for edge_class in EdgeClass:
             selected = [relation for relation in relations if relation.edge_class == edge_class]
             self.stdout.write(self.style.MIGRATE_HEADING(f"\n{edge_class.value.title()} ({len(selected)})"))

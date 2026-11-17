@@ -9,7 +9,7 @@ from django.db import models
 from netbox.plugins import get_plugin_config
 from vpn.choices import TunnelTerminationRoleChoices
 
-from .graph import Layer, build_graph, layer_edges, node_key, physical_graph
+from .graph import Layer, build_graph, contacts_for, layer_edges, node_key, physical_graph
 
 PLUGIN_NAME = "netbox_blast_radius"
 
@@ -328,17 +328,8 @@ class Simulation:
     def contacts_to_notify(self) -> None:
         """Contacts of every failed or impacted object, and of the sites of failed or impacted devices."""
         concerned = set(self.failed_nodes) | {key for key, impact in self.impacted.items() if impact.model != "ipam.ipaddress"}
-        for site, device, _ in layer_edges(self.graph, Layer.CONTEXT):
-            if device in concerned and self.graph.nodes[site]["model"] == "dcim.site":
-                concerned.add(site)
-
-        reasons: dict[str, list[str]] = defaultdict(list)
-        for contact, target, data in layer_edges(self.graph, Layer.CONTEXT):
-            if data["relation"] == "tenancy.contactassignment" and target in concerned:
-                role = f"{data['role']} contact" if data["role"] else "contact"
-                reasons[contact].append(f"{role} of {self.graph.nodes[target]['verbose_name']} {self.name(target)}")
-        for contact, lines in reasons.items():
-            self.add(contact, State.NOTIFY, "; ".join(sorted(lines)))
+        for contact, reason in contacts_for(self.graph, concerned).items():
+            self.add(contact, State.NOTIFY, reason)
 
     def visual(self, report: ImpactReport) -> dict:
         return impacted_subgraph(self.graph, report)

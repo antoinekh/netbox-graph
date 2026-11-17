@@ -1,0 +1,17 @@
+{% load static %}
+{% if visual.nodes %}
+  <div class="card">
+    <h2 class="card-header">{{ graph_title }}</h2>
+    <div class="card-body">
+      <div class="mb-2 small">
+        {% for label, color in legend %}
+          <span class="badge text-white" style="background-color: {{ color }}">{{ label }}</span>
+        {% endfor %}
+      </div>
+      <div id="blast-radius-canvas" data-layout="{{ layout }}" style="height: {{ height|default:520 }}px"></div>
+    </div>
+  </div>
+  {{ visual|json_script:"blast-radius-graph" }}
+  <script src="{% static 'netbox_blast_radius/cytoscape.min.js' %}"></script>
+  <script src="{% static 'netbox_blast_radius/blast_radius.js' %}"></script>
+{% endif %}

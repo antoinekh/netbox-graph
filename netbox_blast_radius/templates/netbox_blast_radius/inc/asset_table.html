@@ -1,0 +1,32 @@
+<div class="card">
+  <h2 class="card-header">{{ title }} <span class="badge text-bg-primary rounded-pill">{{ count }}</span></h2>
+  {% for group_title, items in groups %}
+    <table class="table table-hover mb-0" style="table-layout: fixed">
+      <thead>
+        <tr>
+          <th style="width: 24%">{{ group_title|capfirst }} <span class="badge text-bg-secondary rounded-pill">{{ items|length }}</span></th>
+          <th style="width: 14%">Site</th>
+          <th style="width: 6%">Hops</th>
+          <th>Path</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+          <tr data-path="{{ item.keys|join:',' }}">
+            <td><a href="{{ item.asset.url }}">{{ item.asset.name }}</a></td>
+            <td>{{ item.asset.site|default:"&mdash;" }}</td>
+            <td>{{ item.hops }}</td>
+            <td class="small">
+              {% for step in item.path %}
+                {% if not forloop.first %}<i class="mdi mdi-chevron-right text-muted"></i>{% endif %}
+                <span class="text-muted">{{ step.relation }}</span> {{ step.asset.name }}
+              {% endfor %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% empty %}
+    <div class="card-body text-muted">None</div>
+  {% endfor %}
+</div>

@@ -4,4 +4,7 @@ from . import views
 
 urlpatterns = [
     path("devices/<int:pk>/impact/", views.DeviceImpactView.as_view(), name="device_impact"),
+    path("devices/<int:pk>/failure/", views.DeviceFailureView.as_view(), name="device_failure"),
+    path("impact/", views.ObjectImpactView.as_view(), name="impact"),
+    path("path/", views.PathView.as_view(), name="path"),
 ]
