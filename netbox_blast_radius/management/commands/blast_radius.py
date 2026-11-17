@@ -81,8 +81,8 @@ class Command(BaseCommand):
 
     def print_assets(self, title: str, impact: ChangeImpact, items: list[ImpactedAsset]) -> None:
         self.stdout.write(self.style.MIGRATE_HEADING(f"\n{title} ({len(items)})"))
-        for group_title, group in impact.groups(items):
-            self.stdout.write(f"  {group_title} ({len(group)})")
+        for group_name, group in impact.groups(items):
+            self.stdout.write(f"  {group_name} ({len(group)})")
             for item in group:
                 path = " > ".join(step.asset.name for step in item.path[:-1])
                 via = f"   via {path}" if path else ""
