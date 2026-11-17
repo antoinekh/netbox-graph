@@ -1,6 +1,8 @@
 # Local development settings for NetBox, symlinked into netbox/netbox/netbox/configuration.py.
 # Test credentials only: never use this file outside a local machine.
 
+import sys
+
 ALLOWED_HOSTS = ["*"]
 
 DATABASES = {
@@ -23,7 +25,8 @@ REDIS = {
 SECRET_KEY = "dev-only-secret-key-for-netbox-blast-radius-0123456789abcdef"
 API_TOKEN_PEPPERS = {1: "dev-only-api-token-pepper-for-netbox-blast-radius-0123456789"}
 
-DEBUG = True
+# The debug toolbar refuses to load under `manage.py test`, so DEBUG is off for test runs only.
+DEBUG = "test" not in sys.argv
 INTERNAL_IPS = ("127.0.0.1", "::1")
 
 PLUGINS = ["netbox_blast_radius"]

@@ -1,0 +1,182 @@
+from dcim.models import Cable, Device, DeviceRole, Interface, PowerFeed, PowerPanel, PowerPort, Site
+from django.contrib.contenttypes.models import ContentType
+from django.urls import reverse
+from extras.choices import CustomFieldTypeChoices
+from extras.models import CustomField
+from ipam.models import IPAddress
+from tenancy.models import Contact, ContactAssignment, ContactRole
+from utilities.testing import TestCase
+from utilities.testing.utils import create_test_device
+from vpn.choices import TunnelTerminationRoleChoices
+from vpn.models import Tunnel, TunnelTermination
+
+from netbox_blast_radius.relations import EdgeClass, RelationKind, discover_relations
+from netbox_blast_radius.simulation import State, simulate_failure
+
+
+def make_device(name: str, role_slug: str, site: Site | None = None) -> Device:
+    device = create_test_device(name, site=site)
+    device.role, _ = DeviceRole.objects.get_or_create(slug=role_slug, defaults={"name": role_slug})
+    device.save()
+    return device
+
+
+def make_interface(device: Device, name: str) -> Interface:
+    return Interface.objects.create(device=device, name=name, type="1000base-t")
+
+
+def connect(a: Device, b: Device) -> Cable:
+    """Cable a new interface of `a` to a new interface of `b`."""
+    index = Interface.objects.filter(device__in=(a, b)).count()
+    cable = Cable(a_terminations=[make_interface(a, f"eth{index}")], b_terminations=[make_interface(b, f"eth{index + 1}")])
+    cable.save()
+    return cable
+
+
+def impacted_names(report, model: str) -> set[str]:
+    return {impact.name for impact in report.impacted if impact.model == model}
+
+
+class RelationDiscoveryTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.device = make_device("router", "router")
+        cls.interface = make_interface(cls.device, "eth0")
+        IPAddress.objects.create(address="192.0.2.1/24", assigned_object=cls.interface)
+        ContactAssignment.objects.create(
+            object=cls.device,
+            contact=Contact.objects.create(name="NOC"),
+            role=ContactRole.objects.create(name="Operational", slug="operational"),
+        )
+        device_type = ContentType.objects.get_for_model(Device)
+        field = CustomField.objects.create(name="wan_hub", type=CustomFieldTypeChoices.TYPE_OBJECT, related_object_type=device_type)
+        field.object_types.add(device_type)
+        cls.spoke = make_device("spoke", "router")
+        cls.spoke.custom_field_data["wan_hub"] = cls.device.pk
+        cls.spoke.save()
+
+    def test_finds_the_four_storage_patterns(self):
+        relations = {(r.kind, r.edge_class, str(r.obj)) for r in discover_relations(self.device)}
+
+        self.assertIn((RelationKind.FORWARD, EdgeClass.CONTEXT, "Site 1"), relations)
+        self.assertIn((RelationKind.REVERSE, EdgeClass.IMPACT, "eth0"), relations)
+        self.assertIn((RelationKind.GENERIC, EdgeClass.IMPACT, "192.0.2.1/24"), relations)
+        self.assertIn((RelationKind.GENERIC, EdgeClass.CONTEXT, "NOC"), relations)
+        self.assertIn((RelationKind.CUSTOM_FIELD, EdgeClass.CONTEXT, "spoke"), relations)
+
+    def test_generic_relation_on_a_component_names_the_component(self):
+        ip_relation = next(r for r in discover_relations(self.device) if str(r.obj) == "192.0.2.1/24")
+
+        self.assertEqual(ip_relation.via, self.interface)
+
+    def test_forward_custom_field(self):
+        relations = {(r.kind, str(r.obj)) for r in discover_relations(self.spoke)}
+
+        self.assertIn((RelationKind.CUSTOM_FIELD, "router"), relations)
+
+
+class RedundancyTest(TestCase):
+    """core1 and core2 are roots; access is dual-homed to both; leaf hangs off access only."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.core1 = make_device("core1", "core-switch")
+        cls.core2 = make_device("core2", "core-switch")
+        cls.access = make_device("access", "access-switch")
+        cls.leaf = make_device("leaf", "access-switch")
+        cls.uplink1 = connect(cls.access, cls.core1)
+        connect(cls.access, cls.core2)
+        connect(cls.leaf, cls.access)
+
+    def test_dual_homed_device_survives_one_core(self):
+        report = simulate_failure([self.core1])
+
+        self.assertEqual(impacted_names(report, "dcim.device"), set())
+
+    def test_dual_homed_device_survives_one_uplink(self):
+        report = simulate_failure([self.uplink1])
+
+        self.assertEqual(impacted_names(report, "dcim.device"), set())
+
+    def test_both_cores_isolate_everything_below(self):
+        report = simulate_failure([self.core1, self.core2])
+
+        self.assertEqual(impacted_names(report, "dcim.device"), {"access", "leaf"})
+
+    def test_single_homed_device_follows_its_uplink(self):
+        report = simulate_failure([self.access])
+
+        self.assertEqual(impacted_names(report, "dcim.device"), {"leaf"})
+
+
+class TunnelPropagationTest(TestCase):
+    """One hub-and-spoke tunnel (hub, spoke1, spoke2) and one peer tunnel (spoke1, spoke2)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.hub = make_device("hub", "router")
+        cls.spoke1 = make_device("spoke1", "router")
+        cls.spoke2 = make_device("spoke2", "router")
+        dmvpn = Tunnel.objects.create(name="dmvpn", status="active", encapsulation="ipsec-transport")
+        peer = Tunnel.objects.create(name="peer", status="active", encapsulation="ipsec-tunnel")
+        for device, role in ((cls.hub, "hub"), (cls.spoke1, "spoke"), (cls.spoke2, "spoke")):
+            TunnelTermination.objects.create(tunnel=dmvpn, role=role, termination=make_interface(device, "Tunnel0"))
+        for device in (cls.spoke1, cls.spoke2):
+            TunnelTermination.objects.create(tunnel=peer, role=TunnelTerminationRoleChoices.ROLE_PEER, termination=make_interface(device, "Tunnel1"))
+
+    def tunnel_states(self, report) -> dict[str, State]:
+        return {impact.name: impact.state for impact in report.impacted if impact.model == "vpn.tunnel"}
+
+    def test_hub_down_takes_every_spoke_down(self):
+        states = self.tunnel_states(simulate_failure([self.hub]))
+
+        self.assertEqual(states, {"dmvpn": State.DOWN})
+
+    def test_spoke_down_only_degrades_the_hub_tunnel(self):
+        states = self.tunnel_states(simulate_failure([self.spoke1]))
+
+        self.assertEqual(states, {"dmvpn": State.DEGRADED, "peer": State.DOWN})
+
+
+class PowerTest(TestCase):
+    """A switch fed by an A feed and a B feed from two panels."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.switch = make_device("switch", "core-switch")
+        site = cls.switch.site
+        cls.panel_a = PowerPanel.objects.create(site=site, name="Panel A")
+        cls.panel_b = PowerPanel.objects.create(site=site, name="Panel B")
+        for panel, port_name in ((cls.panel_a, "PSU0"), (cls.panel_b, "PSU1")):
+            feed = PowerFeed.objects.create(power_panel=panel, name=f"{panel.name} feed")
+            Cable(a_terminations=[feed], b_terminations=[PowerPort.objects.create(device=cls.switch, name=port_name)]).save()
+
+    def test_one_panel_is_not_enough_to_drop_the_switch(self):
+        report = simulate_failure([self.panel_a])
+
+        self.assertEqual(impacted_names(report, "dcim.device"), set())
+
+    def test_both_panels_drop_the_switch(self):
+        report = simulate_failure([self.panel_a, self.panel_b])
+
+        self.assertEqual(impacted_names(report, "dcim.device"), {"switch"})
+
+
+class ImpactApiPermissionTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.device = make_device("router", "router")
+
+    def url(self) -> str:
+        return reverse("plugins-api:netbox_blast_radius-api:device_impact", kwargs={"pk": self.device.pk})
+
+    def test_requires_view_permission(self):
+        self.assertEqual(self.client.get(self.url()).status_code, 403)
+
+    def test_returns_the_report_with_view_permission(self):
+        self.add_permissions("dcim.view_device")
+
+        response = self.client.get(self.url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["name"] for item in response.json()["failed"]], ["router"])
