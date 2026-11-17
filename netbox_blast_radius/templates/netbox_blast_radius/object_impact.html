@@ -1,11 +1,32 @@
 {% extends base_template %}
+{% load form_helpers %}
 
 {% block content %}
-  {% if what_if_url %}
-    <div class="text-end mb-3">
-      <a href="{{ what_if_url }}" class="btn btn-outline-primary"><i class="mdi mdi-flash-alert"></i> Simulate a failure</a>
-      <a href="{{ explorer_url }}" class="btn btn-outline-primary"><i class="mdi mdi-graph-outline"></i> Open in the explorer</a>
+  <form method="get">
+    <div class="card">
+      <div class="card-body">
+        <div class="row g-2 align-items-end">
+          <div class="col-12 col-lg-5">
+            <label class="form-label" for="{{ limits_form.target_types.id_for_label }}">{{ limits_form.target_types.label }}</label>
+            {{ limits_form.target_types }}
+          </div>
+          <div class="col-6 col-lg-2">
+            <label class="form-label" for="{{ limits_form.max_depth.id_for_label }}">Max depth</label>
+            <input type="number" min="1" name="max_depth" id="{{ limits_form.max_depth.id_for_label }}" class="form-control" placeholder="no limit" value="{{ limits_form.max_depth.value|default_if_none:'' }}">
+          </div>
+          <div class="col-6 col-lg-2">
+            <label class="form-label" for="{{ limits_form.max_results.id_for_label }}">Max results</label>
+            <input type="number" min="1" name="max_results" id="{{ limits_form.max_results.id_for_label }}" class="form-control" placeholder="no limit" value="{{ limits_form.max_results.value|default_if_none:'' }}">
+          </div>
+          <div class="col-12 col-lg-3 text-end">
+            <a href="?" class="btn btn-outline-secondary">Reset</a>
+            <button type="submit" class="btn btn-primary">Apply</button>
+            {% if what_if_url %}<a href="{{ what_if_url }}" class="btn btn-outline-primary" title="Simulate a failure"><i class="mdi mdi-flash-alert"></i></a>{% endif %}
+            {% if explorer_url %}<a href="{{ explorer_url }}" class="btn btn-outline-primary" title="Open in the explorer"><i class="mdi mdi-graph-outline"></i></a>{% endif %}
+          </div>
+        </div>
+      </div>
     </div>
-  {% endif %}
+  </form>
   {% include 'netbox_blast_radius/inc/change_impact.html' %}
 {% endblock content %}

@@ -10,7 +10,7 @@ from utilities.testing.utils import create_test_device
 from vpn.choices import TunnelTerminationRoleChoices
 from vpn.models import Tunnel, TunnelTermination
 
-from netbox_blast_radius.impact import Explorer
+from netbox_blast_radius.impact import Explorer, Limits, resolve_types
 from netbox_blast_radius.relations import EdgeClass, RelationKind, discover_relations
 from netbox_blast_radius.simulation import State, simulate_failure
 
@@ -76,7 +76,7 @@ class RelationDiscoveryTest(TestCase):
         self.assertIn((RelationKind.CUSTOM_FIELD, "router"), relations)
 
 
-class RedundancyTest(TestCase):
+class RedundantTopology:
     """core1 and core2 are roots; access is dual-homed to both; leaf hangs off access only."""
 
     @classmethod
@@ -88,6 +88,9 @@ class RedundancyTest(TestCase):
         cls.uplink1 = connect(cls.access, cls.core1)
         connect(cls.access, cls.core2)
         connect(cls.leaf, cls.access)
+
+
+class RedundancyTest(RedundantTopology, TestCase):
 
     def test_dual_homed_device_survives_one_core(self):
         report = simulate_failure([self.core1])
@@ -110,7 +113,7 @@ class RedundancyTest(TestCase):
         self.assertEqual(impacted_names(report, "dcim.device"), {"leaf"})
 
 
-class ChangeImpactTest(RedundancyTest):
+class ChangeImpactTest(RedundantTopology, TestCase):
     """Same topology as the failure tests: a change ignores redundancy, a failure does not."""
 
     def dependent_names(self, obj) -> set[str]:
@@ -129,6 +132,23 @@ class ChangeImpactTest(RedundancyTest):
         leaf = next(item for item in Explorer().change_impact(self.core1).dependents if item.asset.name == "leaf")
 
         self.assertEqual([step.asset.name for step in leaf.path], ["access", "leaf"])
+
+    def test_max_depth_stops_the_search(self):
+        impact = Explorer().change_impact(self.core1, Limits(max_depth=1))
+
+        self.assertEqual({item.asset.name for item in impact.dependents}, {"access"})
+
+    def test_max_results_keeps_the_closest_and_says_so(self):
+        impact = Explorer().change_impact(self.core1, Limits(max_results=1))
+
+        self.assertEqual([item.asset.name for item in impact.dependents], ["access"])
+        self.assertTrue(impact.dependents_truncated)
+
+    def test_target_types_filter_the_results_not_the_search(self):
+        impact = Explorer().change_impact(self.core1, Limits(target_models=frozenset({"dcim.device"})))
+
+        self.assertEqual({item.asset.model for item in impact.dependents}, {"dcim.device"})
+        self.assertEqual({item.asset.name for item in impact.dependents}, {"access", "leaf"})
 
     def test_path_between_dependent_objects_is_oriented(self):
         connection = Explorer().paths_between(self.leaf, self.core1)
@@ -258,3 +278,25 @@ class DependenciesApiTest(TestCase):
         response = self.client.get(url, {"source": f"dcim.device:{self.core.pk}", "types": "ipam.ipaddress"})
 
         self.assertEqual(response.json()["results"], [])
+
+
+class ImpactTabTest(RedundantTopology, TestCase):
+    def test_type_filter_keeps_the_path_objects_in_the_graph(self):
+        self.add_permissions("dcim.view_device")
+        url = reverse("dcim:device_impact", kwargs={"pk": self.core1.pk})
+
+        response = self.client.get(url, {"target_types": "dcim.device", "max_depth": 1})
+
+        self.assertEqual(response.status_code, 200)
+        impact = response.context["impact"]
+        self.assertEqual([item.asset.name for item in impact.dependents], ["access"])
+        self.assertEqual({node["label"] for node in impact.visual["nodes"]}, {"core1", "access"})
+
+
+class ResolveTypesTest(TestCase):
+    def test_accepts_labels_short_names_and_aliases(self):
+        self.assertEqual(resolve_types(["vpn.tunnel", "ipaddress", "vm", ""]), {"vpn.tunnel", "ipam.ipaddress", "virtualization.virtualmachine"})
+
+    def test_rejects_an_unknown_type(self):
+        with self.assertRaisesMessage(ValueError, "unknown type 'bogus'"):
+            resolve_types(["bogus"])

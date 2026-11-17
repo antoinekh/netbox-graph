@@ -20,6 +20,28 @@ EXPLORABLE_MODELS = (
     "vpn.tunnel", "vpn.l2vpn", "ipam.vlan", "ipam.ipaddress",
 )
 
+# The same short names as the object prefixes of the blast_radius command.
+TYPE_ALIASES = {
+    "vm": "virtualization.virtualmachine",
+    "ip": "ipam.ipaddress",
+    "feed": "dcim.powerfeed",
+    "panel": "dcim.powerpanel",
+    "network": "circuits.providernetwork",
+}
+
+
+def resolve_types(names) -> frozenset[str]:
+    """Model labels from `vpn.tunnel` or from the short name `tunnel`; an unknown name is an error."""
+    by_short_name = {label.split(".")[1]: label for label in EXPLORABLE_MODELS} | TYPE_ALIASES
+    labels = set()
+    for name in (name.strip().lower() for name in names if name.strip()):
+        label = name if name in EXPLORABLE_MODELS else by_short_name.get(name)
+        if label is None:
+            raise ValueError(f"unknown type {name!r}, use one of: {', '.join(sorted(by_short_name))}")
+        labels.add(label)
+    return frozenset(labels)
+
+
 def group_title(model: str) -> str:
     # Device and VM interfaces share the verbose name "interfaces".
     if model == "virtualization.vminterface":
@@ -155,6 +177,24 @@ def group_assets(items: list[ImpactedAsset]) -> list[tuple[str, list[ImpactedAss
     ]
 
 
+@dataclass(frozen=True)
+class Limits:
+    """Optional bounds of a search: no depth, no result count and no type means everything."""
+
+    max_depth: int | None = None
+    max_results: int | None = None
+    target_models: frozenset[str] = frozenset()
+
+    def apply(self, items: list["ImpactedAsset"]) -> tuple[list["ImpactedAsset"], bool]:
+        """Keep the closest results first; tell whether some were cut."""
+        if self.max_results is None or len(items) <= self.max_results:
+            return items, False
+        return items[: self.max_results], True
+
+
+NO_LIMITS = Limits()
+
+
 @dataclass
 class Reach:
     """Dependency mode: every object of the target types reachable from the source, each with its path."""
@@ -175,6 +215,8 @@ class ChangeImpact:
     dependents: list[ImpactedAsset]
     dependencies: list[ImpactedAsset]
     contacts: list[tuple[Asset, str]]
+    dependents_truncated: bool = False
+    dependencies_truncated: bool = False
     visual: dict = field(default_factory=dict)
 
     def groups(self, items: list[ImpactedAsset]) -> list[tuple[str, list[ImpactedAsset]]]:
@@ -287,7 +329,7 @@ class Explorer:
             return self.linked
         return self.dependencies
 
-    def _reach(self, key: str, direction: Direction, target_models: set[str] | None, max_hops: int | None) -> list[ImpactedAsset]:
+    def _reach(self, key: str, direction: Direction, target_models: frozenset[str], max_hops: int | None) -> list[ImpactedAsset]:
         graph = self._search_graph(direction)
         paths = nx.single_source_shortest_path(graph, key, cutoff=max_hops)
         skipped = {key} | self.own_components(key)
@@ -304,33 +346,25 @@ class Explorer:
             raise ValueError(f"{obj._meta.verbose_name} {obj} is not part of the dependency graph")
         return key
 
-    def dependencies_of(
-        self,
-        obj: models.Model,
-        direction: Direction = Direction.DOWNSTREAM,
-        target_models: set[str] | None = None,
-        max_hops: int | None = None,
-        max_results: int | None = None,
-    ) -> Reach:
+    def dependencies_of(self, obj: models.Model, direction: Direction = Direction.DOWNSTREAM, limits: Limits = NO_LIMITS) -> Reach:
         key = self._require(obj)
-        items = self._reach(key, direction, target_models, max_hops)
-        truncated = max_results is not None and len(items) > max_results
-        items = items[:max_results] if truncated else items
+        items, truncated = limits.apply(self._reach(key, direction, limits.target_models, limits.max_depth))
         reach = Reach(self.asset(key), direction, items, truncated)
         reach.visual = self.visual(key, {item.asset.key: "target" for item in items}, [item.keys for item in items])
         return reach
 
-    def change_impact(self, obj: models.Model, max_hops: int | None = None) -> ChangeImpact:
+    def change_impact(self, obj: models.Model, limits: Limits = NO_LIMITS) -> ChangeImpact:
+        """What a change on the object impacts and what it depends on, within the limits, closest first."""
         key = self._require(obj)
-        dependents = self._reach(key, Direction.DOWNSTREAM, None, max_hops)
-        dependencies = self._reach(key, Direction.UPSTREAM, None, max_hops)
+        dependents, dependents_truncated = limits.apply(self._reach(key, Direction.DOWNSTREAM, limits.target_models, limits.max_depth))
+        dependencies, dependencies_truncated = limits.apply(self._reach(key, Direction.UPSTREAM, limits.target_models, limits.max_depth))
         notified = {key} | {item.asset.key for item in dependents if item.asset.model != "ipam.ipaddress"}
         contacts = sorted(
             ((self.asset(contact), reason) for contact, reason in contacts_for(self.graph, notified).items()),
             key=lambda pair: pair[0].name,
         )
         roles = {item.asset.key: "dependency" for item in dependencies} | {item.asset.key: "dependent" for item in dependents}
-        impact = ChangeImpact(self.asset(key), dependents, dependencies, contacts)
+        impact = ChangeImpact(self.asset(key), dependents, dependencies, contacts, dependents_truncated, dependencies_truncated)
         impact.visual = self.visual(key, roles, [item.keys for item in [*dependents, *dependencies]])
         return impact
 

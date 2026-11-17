@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from ..impact import ChangeImpact, Connection, Direction, Explorer, Reach
+from ..impact import ChangeImpact, Connection, Direction, Explorer, Limits, Reach, resolve_types
 from ..permissions import visible_change_impact, visible_connection, visible_reach, visible_report
 from ..simulation import ImpactReport, simulate_failure
 
@@ -20,6 +20,7 @@ def impact_as_dict(impact: ChangeImpact) -> dict:
 
     return {
         "source": asdict(impact.source),
+        "truncated": {"impacted": impact.dependents_truncated, "depends_on": impact.dependencies_truncated},
         "counts": {title: len(group) for title, group in impact.groups(impact.dependents)},
         "impacted": items(impact.dependents),
         "depends_on": items(impact.dependencies),
@@ -61,6 +62,18 @@ def report_as_dict(report: ImpactReport) -> dict:
     }
 
 
+def limits_from(params) -> Limits:
+    """`types` (comma-separated, `vpn.tunnel` or `tunnel`), `max_depth`, `max_results`; absent means no limit."""
+    try:
+        return Limits(
+            max_depth=int(params["max_depth"]) if params.get("max_depth") else None,
+            max_results=int(params["max_results"]) if params.get("max_results") else None,
+            target_models=resolve_types(params.get("types", "").split(",")),
+        )
+    except ValueError as error:
+        raise ValidationError(str(error)) from error
+
+
 def viewable_object(user, key: str):
     """The object behind `app_label.model:pk`, or a 404 when it does not exist or the user may not view it."""
     try:
@@ -77,7 +90,7 @@ class DeviceImpactView(APIView):
 
     def get(self, request, pk: int) -> Response:
         device = get_object_or_404(Device.objects.restrict(request.user, "view"), pk=pk)
-        impact = Explorer().change_impact(device)
+        impact = Explorer().change_impact(device, limits_from(request.query_params))
         return Response(impact_as_dict(visible_change_impact(impact, request.user)))
 
 
@@ -90,17 +103,17 @@ class DeviceFailureView(APIView):
 
 
 class ObjectImpactView(APIView):
-    """Change impact of any object in the graph: `?object=dcim.powerfeed:51&hops=3`."""
+    """Change impact of any object in the graph: `?object=dcim.device:9&types=tunnel&max_depth=3&max_results=50`."""
 
     permission_classes = (IsAuthenticatedOrLoginNotRequired,)
 
     def get(self, request) -> Response:
         obj = viewable_object(request.user, request.query_params.get("object", ""))
-        hops = request.query_params.get("hops")
+        limits = limits_from(request.query_params)
         explorer = Explorer()
         if not explorer.contains(obj):
             raise Http404(f"{obj} is not part of the dependency graph")
-        impact = explorer.change_impact(obj, int(hops) if hops else None)
+        impact = explorer.change_impact(obj, limits)
         return Response(impact_as_dict(visible_change_impact(impact, request.user)))
 
 
@@ -119,13 +132,7 @@ class DependenciesView(APIView):
             direction = Direction(params.get("direction", Direction.DOWNSTREAM.value))
         except ValueError as error:
             raise ValidationError(f"direction must be one of {[d.value for d in Direction]}") from error
-        reach = explorer.dependencies_of(
-            obj,
-            direction=direction,
-            target_models={label for label in params.get("types", "").split(",") if label},
-            max_hops=int(params["max_depth"]) if params.get("max_depth") else None,
-            max_results=int(params.get("max_results", 200)),
-        )
+        reach = explorer.dependencies_of(obj, direction, limits_from(params))
         return Response(reach_as_dict(visible_reach(reach, request.user)))
 
 

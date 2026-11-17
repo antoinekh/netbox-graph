@@ -53,7 +53,8 @@ def visible_spofs(spofs: list[SinglePointOfFailure], user) -> list[SinglePointOf
 
 def visible_change_impact(impact: ChangeImpact, user) -> ChangeImpact:
     items = [*impact.dependents, *impact.dependencies]
-    allowed = viewable_keys(user, [impact.source.key, *(i.asset.key for i in items), *(c.key for c, _ in impact.contacts)])
+    # The objects on the paths count too: a type filter keeps them in the graph, not in the results.
+    allowed = viewable_keys(user, [impact.source.key, *(key for i in items for key in i.keys), *(c.key for c, _ in impact.contacts)])
     return replace(
         impact,
         dependents=[i for i in impact.dependents if i.asset.key in allowed],

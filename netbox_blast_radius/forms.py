@@ -3,7 +3,7 @@ from dcim.models import Cable, Device, PowerFeed, PowerPanel
 from django import forms
 from utilities.forms.fields import DynamicModelMultipleChoiceField
 
-from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, group_title
+from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, Limits, group_title
 
 # Form field that selects each model, used to link a single point of failure to its simulation.
 WHAT_IF_FIELDS = {
@@ -15,17 +15,33 @@ WHAT_IF_FIELDS = {
 }
 
 
-class DependenciesForm(forms.Form):
-    source = forms.ChoiceField()
+class LimitsForm(forms.Form):
+    """Target types, max depth and max results; an empty field means no limit."""
+
     target_types = forms.MultipleChoiceField(required=False, label="Target types")
+    max_depth = forms.IntegerField(required=False, min_value=1)
+    max_results = forms.IntegerField(required=False, min_value=1)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["target_types"].choices = [(model, group_title(model)) for model in EXPLORABLE_MODELS]
+
+    def limits(self) -> Limits:
+        return Limits(
+            max_depth=self.cleaned_data["max_depth"],
+            max_results=self.cleaned_data["max_results"],
+            target_models=frozenset(self.cleaned_data["target_types"]),
+        )
+
+
+class DependenciesForm(LimitsForm):
+    source = forms.ChoiceField()
     direction = forms.ChoiceField(required=False, choices=[(direction.value, label) for direction, label in DIRECTION_LABELS.items()])
-    max_depth = forms.IntegerField(required=False, min_value=1, max_value=30, initial=6)
-    max_results = forms.IntegerField(required=False, min_value=1, max_value=500, initial=200)
+    field_order = ("source", "target_types", "direction", "max_depth", "max_results")
 
     def __init__(self, *args, objects: list, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["source"].choices = [("", "---------"), *objects]
-        self.fields["target_types"].choices = [(model, group_title(model)) for model in EXPLORABLE_MODELS]
 
 
 class PathForm(forms.Form):

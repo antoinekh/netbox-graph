@@ -15,9 +15,9 @@ from utilities.views import ViewTab, get_default_template, register_model_view
 from virtualization.models import Cluster, VirtualMachine, VMInterface
 from vpn.models import L2VPN, Tunnel
 
-from .forms import WHAT_IF_FIELDS, DependenciesForm, PathForm, WhatIfForm
+from .forms import WHAT_IF_FIELDS, DependenciesForm, LimitsForm, PathForm, WhatIfForm
 from .graph import node_key
-from .impact import DIRECTION_LABELS, Direction, Explorer
+from .impact import DIRECTION_LABELS, NO_LIMITS, Direction, Explorer, Limits
 from .permissions import (
     viewable_keys,
     visible_change_impact,
@@ -64,8 +64,8 @@ PATH_LEGEND = (("from", "#d63939"), ("to", "#ae3ec9"), ("on a path", "#868e96"))
 DEPENDENCIES_LEGEND = (("source", "#d63939"), ("result", "#ae3ec9"), ("on a path", "#868e96"))
 
 
-def change_impact_context(explorer: Explorer, obj, user, max_hops: int | None = None) -> dict:
-    impact = visible_change_impact(explorer.change_impact(obj, max_hops), user)
+def change_impact_context(explorer: Explorer, obj, user, limits: Limits = NO_LIMITS) -> dict:
+    impact = visible_change_impact(explorer.change_impact(obj, limits), user)
     return {
         "impact": impact,
         "dependent_groups": impact.groups(impact.dependents),
@@ -89,9 +89,11 @@ class ImpactView(generic.ObjectView):
 
     def get_extra_context(self, request, instance):
         explorer = Explorer()
-        context = {"base_template": get_default_template(instance)}
+        form = LimitsForm(request.GET or None)
+        limits = form.limits() if form.is_valid() else NO_LIMITS
+        context = {"base_template": get_default_template(instance), "limits_form": form}
         if explorer.contains(instance):
-            context.update(change_impact_context(explorer, instance, request.user))
+            context.update(change_impact_context(explorer, instance, request.user, limits))
             context["what_if_url"] = what_if_url(instance._meta.label_lower, instance.pk)
             context["explorer_url"] = explorer_url(node_key(instance))
         return context
@@ -243,13 +245,7 @@ class ExplorerView(PermissionRequiredMixin, View):
             form = DependenciesForm(data, objects=objects)
             if form.is_valid():
                 direction = Direction(form.cleaned_data["direction"] or Direction.DOWNSTREAM)
-                reach = explorer.dependencies_of(
-                    explorer.resolve(form.cleaned_data["source"]),
-                    direction=direction,
-                    target_models=set(form.cleaned_data["target_types"]),
-                    max_hops=form.cleaned_data["max_depth"],
-                    max_results=form.cleaned_data["max_results"],
-                )
+                reach = explorer.dependencies_of(explorer.resolve(form.cleaned_data["source"]), direction, form.limits())
                 context.update({
                     "reach": visible_reach(reach, request.user),
                     "direction_label": DIRECTION_LABELS[direction],

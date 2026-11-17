@@ -7,7 +7,7 @@ from virtualization.models import Cluster, VirtualMachine
 from vpn.models import L2VPN, Tunnel
 
 from ...graph import build_graph
-from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset, group_title
+from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset, Limits, group_title, resolve_types
 from ...relations import EdgeClass, discover_relations
 from ...simulation import ImpactReport, simulate_failure, single_points_of_failure
 
@@ -32,7 +32,9 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser) -> None:
         parser.add_argument("objects", nargs="*", help="device names, or prefix:name with prefix in " + ", ".join(PREFIXES))
-        parser.add_argument("--hops", type=int, help="stop the change impact after this many hops")
+        parser.add_argument("--max-depth", "--hops", dest="hops", type=int, help="stop after this many hops (default: no limit)")
+        parser.add_argument("--max-results", type=int, help="keep only the closest results (default: no limit)")
+        parser.add_argument("--types", help="keep only these types, comma-separated: tunnel,ipaddress or vpn.tunnel")
         parser.add_argument("--failure", action="store_true", help="simulate the failure of the objects (redundancy-aware)")
         parser.add_argument("--path", action="store_true", help="show how the two objects are linked")
         parser.add_argument("--all-paths", action="store_true", help="with --path, list every path within --hops, not only the shortest")
@@ -54,7 +56,11 @@ class Command(BaseCommand):
             if options["relations"]:
                 self.print_relations(objects[0])
             else:
-                self.print_change_impact(Explorer().change_impact(objects[0], options["hops"]))
+                try:
+                    limits = Limits(options["hops"], options["max_results"], resolve_types((options["types"] or "").split(",")))
+                except ValueError as error:
+                    raise CommandError(str(error)) from error
+                self.print_change_impact(Explorer().change_impact(objects[0], limits))
         else:
             raise CommandError("give one object (change impact), objects with --failure, two with --path, or --spof")
 
@@ -79,8 +85,9 @@ class Command(BaseCommand):
                     site = f" [{impact.site}]" if impact.site else ""
                     self.stdout.write(f"    {impact.state.value:8} {impact.name}{site}: {impact.reason}")
 
-    def print_assets(self, title: str, impact: ChangeImpact, items: list[ImpactedAsset]) -> None:
-        self.stdout.write(self.style.MIGRATE_HEADING(f"\n{title} ({len(items)})"))
+    def print_assets(self, title: str, impact: ChangeImpact, items: list[ImpactedAsset], truncated: bool) -> None:
+        limited = ", limited to the max results" if truncated else ""
+        self.stdout.write(self.style.MIGRATE_HEADING(f"\n{title} ({len(items)}{limited})"))
         for group_name, group in impact.groups(items):
             self.stdout.write(f"  {group_name} ({len(group)})")
             for item in group:
@@ -90,8 +97,8 @@ class Command(BaseCommand):
 
     def print_change_impact(self, impact: ChangeImpact) -> None:
         self.stdout.write(self.style.MIGRATE_HEADING(f"Change on {impact.source.verbose_name} {impact.source.name}"))
-        self.print_assets("Impacted by the change", impact, impact.dependents)
-        self.print_assets("Depends on", impact, impact.dependencies)
+        self.print_assets("Impacted by the change", impact, impact.dependents, impact.dependents_truncated)
+        self.print_assets("Depends on", impact, impact.dependencies, impact.dependencies_truncated)
         self.stdout.write(self.style.MIGRATE_HEADING(f"\nContacts to notify ({len(impact.contacts)})"))
         for contact, reason in impact.contacts:
             self.stdout.write(f"  {contact.name}: {reason}")

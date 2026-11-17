@@ -1,5 +1,5 @@
 <div class="card">
-  <h2 class="card-header">{{ title }} <span class="badge text-bg-primary rounded-pill">{{ count }}</span></h2>
+  <h2 class="card-header">{{ title }} <span class="badge text-bg-primary rounded-pill">{{ count }}</span>{% if truncated %} <span class="badge text-bg-warning">limited to the max results</span>{% endif %}</h2>
   {% for group_title, items in groups %}
     <table class="table table-hover mb-0" style="table-layout: fixed">
       <thead>
