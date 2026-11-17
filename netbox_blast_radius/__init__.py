@@ -10,7 +10,14 @@ class BlastRadiusConfig(PluginConfig):
     min_version = "4.7.0"
     max_version = "4.7.99"
     default_settings = {
-        "root_roles": [],
+        # Device roles that traffic must be able to reach.
+        "root_roles": ["core-switch"],
+        # Provider networks (an MPLS cloud, a transit) are roots too: a branch is up while it reaches its WAN.
+        "root_provider_networks": True,
+        # Circuits of these types lead to a network that is not modeled (the Internet), so they are roots too.
+        "root_circuit_types": ["internet"],
+        # Fallback for a site that reaches no root: its devices of the first role found in this list become roots.
+        "role_tiers": ["core-switch", "router", "distribution-switch", "tor-switch", "access-switch"],
     }
 
 

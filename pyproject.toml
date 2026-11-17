@@ -15,3 +15,6 @@ include = ["netbox_blast_radius*"]
 
 [tool.setuptools.package-data]
 netbox_blast_radius = ["templates/**/*", "static/**/*"]
+
+[tool.ruff]
+line-length = 140
