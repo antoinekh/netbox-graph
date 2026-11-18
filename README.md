@@ -2,7 +2,7 @@
 
 A proof-of-concept NetBox plugin that answers one question from the data already in NetBox: **if I change this asset, which other assets are impacted?** It also answers the questions around it: what does this asset depend on, how are two assets linked, what really breaks if it fails, and where are the single points of failure.
 
-No table, no sync: the plugin reads NetBox and builds a graph in memory with [networkx](https://networkx.org/) on each request. The graph holds every relation between two NetBox objects: foreign keys, many-to-many fields, generic (polymorphic) keys, object custom fields, the models of other plugins and [custom objects](https://github.com/netboxlabs/netbox-custom-objects). Curated rules on top of it give a direction to cables, power, virtualization and tunnels.
+No plugin table: the plugin reads NetBox and builds a graph in memory with [networkx](https://networkx.org/), once per process, then keeps it up to date from the NetBox change log. The graph holds every relation between two NetBox objects: foreign keys, many-to-many fields, generic (polymorphic) keys, object custom fields, the models of other plugins and [custom objects](https://github.com/netboxlabs/netbox-custom-objects). Curated rules on top of it give a direction to cables, power, virtualization and tunnels.
 
 > [!IMPORTANT]
 > This is a proof of concept for NetBox 4.7, tested on the NetBox demo data plus a small seed of demo objects, with `netbox-custom-objects` 1.0.0. Read [the limits of this PoC](#limits-of-this-poc) before you trust an answer. [DEMO.md](DEMO.md) shows nine scenarios with their real output.
@@ -63,19 +63,32 @@ The diagrams are draw.io SVG files: open them in draw.io to edit them.
 
 ### 1. Build: `graph.build_graph()` and `references.add_references_layer()`
 
-Each request builds the graph from scratch. There is no cache and no plugin table, so the answer always matches the current NetBox data. The build reads NetBox through the Django ORM, layer by layer. The five curated layers come first, with their own rules:
+Each process builds the graph once, on first use, then keeps it up to date (see [Kept up to date from the change log](#kept-up-to-date-from-the-change-log)). There is no plugin table. The build reads NetBox through the Django ORM, layer by layer. The five curated layers come first, with their own rules:
 
 | Step | What it reads | Nodes | Edges, from supplier to dependent | Queries on the demo |
 |------|---------------|-------|-----------------------------------|---------------------|
 | Devices and circuits | `Device` with role and site, `CircuitTermination` for the circuit sites, `Circuit`, `ProviderNetwork` | every device, circuit and provider network | none | 40 |
 | Physical | every `CablePath` that is not a power path; each element of `CablePath.path` is resolved to its owner (the device of an interface or a port, the circuit of a termination) | none | one edge per cable, or per circuit hop, between two owners | 7 |
-| Power | `PowerPanel`, `PowerFeed`, and the `CablePath` of each cabled `PowerPort` | panels, feeds | panel to feed; feed or PDU to device | 102 |
+| Power | `PowerPanel`, `PowerFeed`, the `CablePath` of each cabled `PowerPort`, and the last hop of every path resolved in bulk | panels, feeds | panel to feed; feed or PDU to device | 7 |
 | Virtualization | `Device.cluster`, `VirtualMachine.cluster`, `VirtualMachine.device` | clusters, VMs | host to cluster, cluster to VM, host to pinned VM | 2 |
 | Services | `TunnelTermination`, `L2VPNTermination`, tagged and untagged VLANs of the terminated VLANs, `IPAddress.assigned_object` | interfaces that a service uses, tunnels, L2VPNs, VLANs, IPs | device to interface, interface to tunnel, L2VPN, VLAN or IP, VLAN to L2VPN | 22 |
 | Context | sites with devices, `ContactAssignment` | sites, contacts | site to device, contact to object | 19 |
 | References | every other stored link, see [the references layer](#the-references-layer-every-other-relation) | every object that holds or receives a link | from the referenced object to the holder | 140 |
 
-The curated layers give 450 nodes and 558 edges on the demo data. With the references layer, the `networkx.MultiDiGraph` has 6,936 nodes and 11,451 edges, built in about 0.8 s with 332 SQL queries.
+The curated layers give 450 nodes and 558 edges on the demo data. With the references layer, the `networkx.MultiDiGraph` has 6,936 nodes and 11,451 edges, built in about 0.8 s with 235 SQL queries.
+
+### Kept up to date from the change log
+
+`cache.GRAPH` holds the graph of the process. Every page and API endpoint of the plugin uses it; the command line and the background job build their own.
+
+- **Built once.** The first use builds the graph and notes the last entry of the NetBox change log (`core.ObjectChange`).
+- **Updated before each use.** One query reads the change log entries made since then, by any web or background worker: the change log is the event stream that every process shares. A NetBox signal fires only in the process that makes the change, so it cannot update the other workers.
+- **A changed object** gets its references read again (its fields, its tags, its custom fields, the links of custom objects), and its dependency edges derived again. A deleted object leaves the graph. A renamed object gets its name loaded again when it is shown.
+- **A change that can move a curated rule** (a device, a cable, a port, a power object, a circuit, an IP address, a VLAN, a VM, a cluster, a tunnel, a contact...) builds the five curated layers again and keeps the references layer: 0.5 to 1 s on the demo.
+- **A full build** happens after more than `graph_max_changes` changes at once (500), after a change to a custom field or a custom object type, and when the graph is older than `graph_max_age` (one hour). The age limit catches the changes that NetBox does not log: a script in `nbshell`, a bulk `QuerySet.update()`, a database restore.
+- **One request at a time per process** uses the graph, because an update changes it in place. A query takes a few milliseconds, so the wait is short.
+
+On the demo, a page that reuses the graph spends 29 ms and 1 query on it, against 0.8 s and 235 queries for a build.
 
 A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 2.5 s, three times the build, because of `__str__()` and `get_absolute_url()`. Real data from the demo:
 
@@ -188,14 +201,14 @@ Change impact lists **exposure**: every asset that depends on the changed one, w
 
 ## Filters and limits
 
-Change impact and Dependencies mode take four optional filters. **By default there is no limit**: every dependent asset at any depth, through every layer.
+Change impact and Dependencies mode take four optional filters. **By default, an answer keeps the 200 closest results** (the `default_max_results` setting), at any depth, through every layer, and says when the list was cut. A max results of 0 lifts the limit. In Python, `Explorer` has no default limit: the caller passes its own `Limits`.
 
 | Filter | Effect | Impact tab and explorer | API parameter | Command option |
 |--------|--------|-------------------------|---------------|----------------|
 | Target types | Keep only these types in the results. The search still goes through the other types, so a tunnel two hops away through an interface is found, and its path shows the interface. | Target types | `types=tunnel,ipaddress` | `--types tunnel,ipaddress` |
 | Layers | Follow only the edges of these layers: `physical`, `power`, `virtualization`, `services`, `references`. Without `references`, the answer is the curated one. | Layers | `layers=physical,power` | `--layers physical,power` |
 | Max depth | Stop the search after this many hops | Max depth | `max_depth=3` | `--max-depth 3` (or `--hops 3`) |
-| Max results | Keep only the closest results, by hops then by name, and say that the list was cut | Max results | `max_results=50` | `--max-results 50` |
+| Max results | Keep only the closest results, by hops then by name, and say that the list was cut. Empty: 200. 0: no limit. | Max results | `max_results=50`, `max_results=0` | `--max-results 50`, `--max-results 0` |
 
 Types accept any model: the label (`vpn.tunnel`, `ipam.prefix`), the short name when only one model has it (`tunnel`, `prefix`, `devicetype`), the name of a custom object type (`application`), and the aliases `vm`, `ip`, `feed`, `panel` and `network`. In the UI, the type list holds the types present in the graph (68 on the demo), the curated assets first, then one group per app.
 
@@ -232,24 +245,41 @@ Measured on the demo data (74 devices, 184 VMs, 6,936 graph nodes), NetBox 4.7.5
 
 | Step | Time | SQL queries |
 |------|------|-------------|
-| `build_graph()`, the five curated layers (450 nodes) | 420 ms | 192 |
+| `build_graph()`, the five curated layers (450 nodes) | 225 ms | 97 |
 | `add_references_layer()` (6,936 nodes, 11,451 edges) | 420 ms | 140 |
 | `dependency_graph()` and roots | 100 ms | 0 |
-| `Explorer()`: all of the above, once per request | 850 ms | 330 |
+| `Explorer()`: all of the above, once per process | 770 ms | 235 |
+| A page that reuses the graph: change log check and change impact of a site | 29 ms | 1 |
 | Change impact of the hub router (114 results, 36 dependencies) | 25 ms | one per shown type, the first time |
 | Change impact, max depth 2, max results 20 | 20 ms | the same |
 | Path mode between two routers | 2 ms | 0 |
-| Single points of failure (curated layers only, one simulation per candidate) | 810 ms | 192 |
+| Single points of failure (background job, one simulation per candidate) | 1.9 s in the worker | not measured |
 
 The first request of a new process also loads the NetBox URL configuration and the GraphQL schema, about 10 s, whatever the plugin does.
 
 What this means:
 
-- **The build is the cost, the query is not.** On this data, max depth and max results save a few milliseconds of computation. What they save is the size of the answer: fewer rows, fewer names to load, a lighter JSON response, and above all a smaller graph for the browser to draw, which is the first thing that becomes slow on a large answer.
-- **The references layer doubles the build.** It reads every relation of every model, with one query per model or per field; the cost grows with the number of rows, not with the number of questions.
+- **The build is the cost, the query is not.** So the graph is built once per process and updated from the change log. Max depth and max results save little computation; they keep the answer small: fewer rows, fewer names to load, a lighter JSON response, and a graph the browser can draw.
+- **The references layer is most of the build.** It reads every relation of every model, with one query per model or per field; the cost grows with the number of rows.
 - **On a large network, max depth also bounds the search.** Without it, a change impact visits the whole connected part of the graph below the source.
-- **The power layer is the slowest build step**: one query per cabled power port, because each `CablePath` resolves its destination on its own. A prefetch would remove most of these queries.
-- **The single points of failure page runs one simulation per candidate**, so its cost grows with the number of articulation points and power objects.
+- **The single points of failure run in a background job**, because their cost grows with the number of candidates. The page shows the last result.
+
+### At a larger scale
+
+networkx alone, on synthetic graphs of the same shape (the database reads come on top):
+
+| Size | Objects | Relations | Build | Peak memory | Change on a shared object, all hops | Max depth 2 |
+|------|---------|-----------|-------|-------------|-------------------------------------|-------------|
+| Demo | 7,000 | 11,000 | 0.3 s | 15 MiB | 5 ms | under 1 ms |
+| ×10 | 70,000 | 110,000 | 3.3 s | 146 MiB | 177 ms | 1 ms |
+| ×50 | 350,000 | 550,000 | 21 s | 765 MiB | 0.7 s | 6 ms |
+| ×100 | 700,000 | 1.1 million | 46 s | 1.5 GiB | 2.9 s | 1 ms |
+
+With the build done once per process, the queries stay fast at ×100. What remains:
+
+- **Each process keeps its own graph.** NetBox runs several web workers, each with its own copy: at ×100, about 1.5 GiB each, and one build per worker after each restart. The next step is one shared graph process, or a more compact library such as rustworkx or igraph.
+- **A curated change rebuilds the curated layers.** At ×100 that takes tens of seconds after each cable or interface change. The next step is to update the cable orientation and the power paths in place.
+- **A change on a shared object** (a site, a device type, a tag) can reach hundreds of thousands of objects: the default of 200 results keeps the page usable.
 
 ## Close to Infrahub Graph Traversal
 
@@ -264,7 +294,7 @@ The Dependency explorer follows the two modes of Infrahub Graph Traversal (Infra
 | The schema decides which relationships to follow | Every stored relation is followed; the curated layers decide where the field direction is wrong (cables oriented from the roots, tunnel roles), and the layer filter narrows the search |
 | Exposure, not impact | Change impact is exposure; failure simulation adds the redundancy rules that Infrahub leaves to custom checks |
 | Branch and time on every edge | Not available: the graph is the current state of NetBox |
-| Graph database (Neo4j), traversal in Cypher | Relational database, graph rebuilt in Python on each request; see [Does it use a graph database?](#does-it-use-a-graph-database) |
+| Graph database (Neo4j), traversal in Cypher | Relational database, graph built in Python once per process and updated from the change log; see [Does it use a graph database?](#does-it-use-a-graph-database) |
 | Layered graph, result list beside it, path highlighted with relationship names | The same: see [The graph view](#the-graph-view) |
 
 ## Does it use a graph database?
@@ -273,7 +303,7 @@ No. The plugin does not use [Apache AGE](https://age.apache.org/), the PostgreSQ
 
 Why not, for this PoC:
 
-- **The graph is small.** The demo has 6,936 nodes and 11,451 edges. networkx answers a change impact in about 25 ms. A Cypher query would not answer faster at this size; the cost is the build (0.85 s), not the query.
+- **The graph is small.** The demo has 6,936 nodes and 11,451 edges. networkx answers a change impact in about 25 ms. A Cypher query would not answer faster at this size; the cost is the build (0.8 s, once per process), not the query.
 - **AGE does not remove the build.** NetBox writes to its own tables, not to an AGE graph. To use AGE, the plugin must copy every object and every relation into the graph, and keep the copy in sync on every change: a full load, then one update per change event. That is the same work as a graph cache, plus a second store to keep correct.
 - **It changes the database.** `CREATE EXTENSION age` needs a privileged user, and the library must be installed on the PostgreSQL server. Many managed PostgreSQL services do not offer AGE. A NetBox plugin that needs a database extension is harder to install than one that needs `pip install`.
 - **The rules are Python.** Cable orientation from the roots, tunnel roles and redundancy are not plain traversals. They stay in Python with or without a graph store.
@@ -294,7 +324,7 @@ The next step before a graph database is cheaper: keep the graph in memory betwe
 | Dependencies tab | `/<object>/dependencies/` on every model with a page | Direct relations, impact and context columns, with the storage pattern of each |
 | Dependency explorer | `/plugins/blast-radius/explorer/` | Dependencies mode and Path mode. The object lists offer the curated assets; any object works as a source through `?source=<key>`, from its Impact tab or from a link, for example `?source=netbox_custom_objects.table3model:1` |
 | What if | `/plugins/blast-radius/what-if/` | Select devices, power panels, power feeds, circuits and cables, and simulate their failure |
-| Single points of failure | `/plugins/blast-radius/single-points-of-failure/` | Ranked list, filter by site, sort by devices, VMs or services, link to the simulation |
+| Single points of failure | `/plugins/blast-radius/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown; "Run now" (permission `core.add_job`) queues a run |
 
 A tab needs a URL route for its model; NetBox skips a tab without one. Custom object pages build their own routes, so they get no plugin tab: open a custom object in the explorer instead.
 
@@ -389,6 +419,10 @@ PLUGINS_CONFIG = {
         "root_circuit_types": ["internet"],
         "role_tiers": ["core-switch", "router", "distribution-switch", "tor-switch", "access-switch"],
         "reference_excluded_models": ["extras.journalentry", "extras.imageattachment"],
+        "default_max_results": 200,
+        "graph_max_age": 3600,
+        "graph_max_changes": 500,
+        "spof_interval": 60,
     },
 }
 ```
@@ -400,6 +434,10 @@ PLUGINS_CONFIG = {
 | `root_circuit_types` | `["internet"]` | Circuit type slugs that lead to an unmodeled network, so they are roots |
 | `role_tiers` | see above | Fallback for a site that reaches no root: its devices of the first role found in this list become roots |
 | `reference_excluded_models` | journal entries, image attachments | Model labels left out of the references layer. Add shared models that link too much for your use, for example `"extras.tag"` or `"tenancy.tenant"` |
+| `default_max_results` | `200` | Results kept when a page, the API or the command gives no max results; 0 or `None` means no limit |
+| `graph_max_age` | `3600` | Seconds after which a process builds its graph again, to catch the changes that the change log misses |
+| `graph_max_changes` | `500` | More change log entries than this at once build the graph again, instead of applying them one by one |
+| `spof_interval` | `60` | Minutes between two runs of the single points of failure job |
 
 ## Installation
 
@@ -436,7 +474,7 @@ cd /path/to/netbox/netbox
 python manage.py test netbox_blast_radius --keepdb
 ```
 
-44 tests cover relation discovery (the four patterns, generic keys found from the metadata, hidden reverse fields), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), the references layer (tags, device types, object custom fields, generic keys, excluded models), the parts of a result, the filters (max depth, max results with the cut flag, target types that keep the path objects in the graph, layers), type names, paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the Impact tab on any model, the explorer with any source, the API, and permissions (no view permission, hidden objects).
+52 tests cover relation discovery (the four patterns, generic keys found from the metadata, hidden reverse fields), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), the references layer (tags, device types, object custom fields, generic keys, excluded models), the parts of a result, the filters (max depth, max results with the cut flag, target types that keep the path objects in the graph, layers), type names, paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the Impact tab on any model, the graph cache (one build, a logged create, update, tag change and delete applied in place, a logged cable that rebuilds the curated layers, an unlogged change that waits for the next build), the default max results, the single points of failure job and its permission, the explorer with any source, the API, and permissions (no view permission, hidden objects).
 
 3 of these tests need `netbox-custom-objects`: they build a custom object type with the four kinds of object fields and check the change impact and the direct relations through each kind. Without the plugin, they are skipped.
 
@@ -475,9 +513,9 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 
 **Scale and freshness.**
 
-- The graph is rebuilt on each request: 0.85 s and 330 queries on 6,936 nodes, of which the references layer is half. On tens of thousands of devices, it needs a cache refreshed on change events (NetBox `EVENTS_PIPELINE` or a background job), or a graph database: see [Does it use a graph database?](#does-it-use-a-graph-database).
+- The graph is built once per process and updated from the change log. Each web worker keeps its own copy, and a change on a curated object rebuilds the curated layers: see [At a larger scale](#at-a-larger-scale). Changes that NetBox does not log wait for the next full build (`graph_max_age`).
 - The graph view draws every object of the answer. Beyond a few hundred cards it becomes slow and hard to read; use the filters.
-- The single points of failure page runs one simulation per candidate and does not scale beyond a few thousand candidates.
+- The single points of failure run in a background job, one simulation per candidate. The page shows a result up to `spof_interval` minutes old, and needs a running `rqworker`.
 - The graph has no time and no branch: it cannot tell the impact of a planned change in a `netbox-branching` branch, as Infrahub does.
 
 **Engineering shortcuts.**
@@ -498,7 +536,9 @@ netbox_blast_radius/
   references.py     add_references_layer(): every other stored link, of every model
   relations.py      discover_relations(), EDGE_CLASSES (impact or context), LINK_MODELS, ignored models
   impact.py         dependency graph, Limits, change impact, Dependencies mode, Path mode
+  cache.py          the graph of the process, updated from the change log
   simulation.py     failure simulation, roots, single points of failure
+  jobs.py           the single points of failure background job
   permissions.py    filters every answer by the objects the user may view
   forms.py          filters of the Impact tab and the explorer, What if form
   views.py          tabs, explorer, What if and SPOF pages

@@ -44,6 +44,13 @@ cd /home/antoine/tools/perso/netbox/netbox/netbox
 ../venv/bin/python manage.py runserver 0.0.0.0:8000
 ```
 
+In a second terminal, the background worker runs the single points of failure job (at start, then every hour):
+
+```bash
+cd /home/antoine/tools/perso/netbox/netbox/netbox
+../venv/bin/python manage.py rqworker
+```
+
 ## Stop
 
 Stop `runserver` with Ctrl+C, then:

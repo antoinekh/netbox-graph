@@ -367,7 +367,7 @@ The four patterns are there: forward fields (site, role, tenant), reverse fields
 
 ## 7. Single points of failure of a site
 
-- Page: <http://localhost:8000/plugins/blast-radius/single-points-of-failure/?site=DM-Scranton>
+- Page: <http://localhost:8000/plugins/blast-radius/single-points-of-failure/?site=DM-Scranton> (the result of the last background run; start `manage.py rqworker` first)
 
 ```text
 $ manage.py blast_radius --spof --site DM-Scranton
@@ -564,5 +564,5 @@ Contacts to notify (0)
 - **Exposure is not outage.** Change impact lists every dependent asset; whether it breaks depends on redundancy (failure simulation) and on things the plugin cannot see (protocol timers, application failover).
 - **References have a fixed direction.** The holder depends on what it references. That is right for most fields and wrong for some (a virtual chassis and its master, a config context and its sites). A custom field like `wan_hub` becomes a dependency whether it means one or not.
 - **Shared objects make long answers.** A change on a tag, a tenant or a device type reaches everything that uses it. Use the filters, or the `reference_excluded_models` setting.
-- **Scale.** The graph is rebuilt on each request: 0.85 s for this demo (6,936 nodes), half of it for the references layer. For tens of thousands of devices, cache the graph and refresh it on change events (`EVENTS_PIPELINE`), or move it to a graph database: Apache AGE keeps PostgreSQL and adds Cypher, which pays off when the traversals become queries that users write, with depths and filters, or when the graph must be versioned per NetBox branch.
+- **Scale.** Each process builds the graph once (0.8 s for this demo, 6,936 nodes) and updates it from the change log; each web worker keeps its own copy. The README section "At a larger scale" gives the numbers up to 100 times this demo and the next steps.
 - **Next steps:** cache the graph per request cycle; time and branch awareness with `netbox-branching` (impact of a planned change before the merge, like Infrahub); event rule or check that blocks a change request touching a single point of failure; FHRP groups, LAGs and virtual chassis as redundancy; routing relationships as custom objects.
