@@ -12,7 +12,7 @@ Two questions, two answers:
 `ncsu-coreswitch1` is one of the two core switches of the NC State campus. Each building switch has two uplinks to each core switch, through patch panels and one dark fiber per building.
 
 - Impact tab: <http://localhost:8000/dcim/devices/96/impact/>
-- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?devices=96>
+- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?objects=dcim.device:96>
 
 ```text
 $ manage.py blast_radius ncsu-coreswitch1
@@ -78,7 +78,7 @@ The circuit terminations and most of the "depends on" list come from the referen
 
 Cable #124 connects `ncsu128-distswitch1` `xe-0/0/0` to its patch panel. The switch has three more uplinks.
 
-- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?cables=124>
+- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?objects=dcim.cable:124>
 
 ```text
 $ manage.py blast_radius --failure cable:124
@@ -91,7 +91,7 @@ No impact: every other object keeps a path to a root.
 `dmi01-scranton-rtr01` is the hub of the `DMVPN-DM` tunnel. The 12 other branch routers are spokes.
 
 - Impact tab: <http://localhost:8000/dcim/devices/9/impact/>
-- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?devices=9>
+- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?objects=dcim.device:9>
 
 Change impact, limited to 1 hop (the full answer has 114 assets: 27 devices, 13 circuits, the cluster and 4 VMs, 2 tunnels, the L2VPN, 3 VLANs, 2 applications, 32 IP addresses...):
 
@@ -201,7 +201,7 @@ The tunnel rules are visible in both answers: a hub reaches every spoke; a spoke
 The Scranton comms closet has one utility feed for its PDU, which powers the router, the switch and both ESXi hosts.
 
 - Impact tab: <http://localhost:8000/dcim/power-feeds/51/impact/>
-- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?power_feeds=51>
+- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?objects=dcim.powerfeed:51>
 
 ```text
 $ manage.py blast_radius --failure feed:"Scranton Feed A"
@@ -275,7 +275,7 @@ Physical
 
 The Butler Communications building reaches the MDF through a single dark fiber, `319031`.
 
-- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?circuits=30>
+- Failure: <http://localhost:8000/plugins/blast-radius/what-if/?objects=circuits.circuit:30>
 
 ```text
 $ manage.py blast_radius --failure circuit:319031
@@ -302,7 +302,7 @@ Context
     notify   Level 3 NOC: Operational contact of circuit KKDG4923
 ```
 
-Losing both circuits isolates the site (What if page: <http://localhost:8000/plugins/blast-radius/what-if/?circuits=1&circuits=19>):
+Losing both circuits isolates the site (What if page: <http://localhost:8000/plugins/blast-radius/what-if/?objects=circuits.circuit:1&objects=circuits.circuit:19>):
 
 ```text
 $ manage.py blast_radius --failure circuit:KKDG4923 circuit:1002840283

@@ -175,6 +175,8 @@ Every answer then goes through `permissions.py` before it reaches the HTML page,
 
 ### Failure simulation, step by step
 
+What can fail: a device, a site, a location or a rack, a cable, an interface, a front or rear port, a power panel or feed, a circuit, a provider network, a cluster, a VM, a VLAN, a tunnel and an L2VPN. A site, a location (with its child locations) or a rack fails every device in it, as in a power cut of a building or a room. A port fails as its cable, which the physical layer can cut; a port without a cable cannot fail. Other objects (a tag, a tenant, a device type, an application) do not fail: a change on them is a change impact question.
+
 1. **Power.** A powered object goes dark when every one of its power inputs is gone: failed supplier or failed cable. A device with an A feed and a B feed survives one panel.
 2. **Reachability.** The objects that reached a root before the failure and no longer reach one are isolated. Redundant uplinks keep a device up.
 3. **Circuits.** A circuit whose device at one end is down is degraded.
@@ -323,7 +325,7 @@ The next step before a graph database is cheaper: keep the graph in memory betwe
 | Impact tab | `/<object>/impact/` on every model with a page, plugin models included | Filter bar (target types, layers, max depth, max results), change impact with the dependency graph, impacted assets with their paths, what the object depends on, contacts to notify; buttons to simulate a failure and to open the explorer |
 | Dependencies tab | `/<object>/dependencies/` on every model with a page | Direct relations, impact and context columns, with the storage pattern of each |
 | Dependency explorer | `/plugins/blast-radius/explorer/` | Dependencies mode and Path mode. The object lists offer the curated assets; any object works as a source through `?source=<key>`, from its Impact tab or from a link, for example `?source=netbox_custom_objects.table3model:1` |
-| What if | `/plugins/blast-radius/what-if/` | Select devices, power panels, power feeds, circuits and cables, and simulate their failure |
+| What if | `/plugins/blast-radius/what-if/?objects=<key>` | One search field across every type that can fail; select one or more objects and simulate their failure. The Impact tab and the SPOF page link to it with the object selected |
 | Single points of failure | `/plugins/blast-radius/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown; "Run now" (permission `core.add_job`) queues a run |
 
 A tab needs a URL route for its model; NetBox skips a tab without one. Custom object pages build their own routes, so they get no plugin tab: open a custom object in the explorer instead.
@@ -358,6 +360,7 @@ All endpoints are read-only and return JSON. Objects are named by their key, `ap
 | `GET /api/plugins/blast-radius/dependencies/?source=<key>&types=&layers=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
 | `GET /api/plugins/blast-radius/path/?a=<key>&b=<key>&max_hops=10&max_paths=10&shortest=true\|false` | Path mode |
 | `GET /api/plugins/blast-radius/devices/<id>/failure/` | Failure simulation of a device |
+| `GET /api/plugins/blast-radius/failable/?q=` | The objects that can fail, of every type at once, in the format of a NetBox list (the What if search field reads it) |
 
 ```bash
 curl -s -H "Authorization: Bearer nbt_<key>.<token>" \
