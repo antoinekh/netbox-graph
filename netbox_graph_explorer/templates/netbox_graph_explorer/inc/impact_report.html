@@ -21,7 +21,7 @@
     </div>
   </div>
 
-  {% include 'netbox_blast_radius/inc/graph.html' with visual=report.visual graph_title="Impacted subgraph" layout="force" legend=failure_legend %}
+  {% include 'netbox_graph_explorer/inc/graph.html' with visual=report.visual graph_title="Impacted subgraph" layout="force" legend=failure_legend %}
 
   {% for layer, groups in sections %}
     <div class="card">

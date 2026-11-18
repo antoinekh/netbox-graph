@@ -131,17 +131,17 @@ def change_impact_context(explorer: Explorer, obj, user, limits: Limits = NO_LIM
 
 
 def explorer_url(key: str) -> str:
-    return f"{reverse('plugins:netbox_blast_radius:explorer')}?{urlencode({'mode': 'dependencies', 'source': key})}"
+    return f"{reverse('plugins:netbox_graph_explorer:explorer')}?{urlencode({'mode': 'dependencies', 'source': key})}"
 
 
 def what_if_url(model: str, pk: int) -> str | None:
     if model not in FAILABLE_MODELS:
         return None
-    return f"{reverse('plugins:netbox_blast_radius:what_if')}?{urlencode({'objects': f'{model}:{pk}'})}"
+    return f"{reverse('plugins:netbox_graph_explorer:what_if')}?{urlencode({'objects': f'{model}:{pk}'})}"
 
 
 class ImpactView(generic.ObjectView):
-    template_name = "netbox_blast_radius/object_impact.html"
+    template_name = "netbox_graph_explorer/object_impact.html"
 
     def get_extra_context(self, request, instance):
         with GRAPH.explorer() as explorer:
@@ -207,7 +207,7 @@ def group_relations(relations: list[Relation], edge_class: EdgeClass) -> list[Re
 
 
 class DependenciesView(generic.ObjectView):
-    template_name = "netbox_blast_radius/dependencies.html"
+    template_name = "netbox_graph_explorer/dependencies.html"
 
     def get_extra_context(self, request, instance):
         relations = visible_relations(discover_relations(instance), request.user)
@@ -260,7 +260,7 @@ class SinglePointsOfFailureView(PermissionRequiredMixin, View):
             return HttpResponseForbidden()
         if pending_run() is None:
             SinglePointsOfFailureJob.enqueue(user=request.user)
-        return redirect(reverse("plugins:netbox_blast_radius:spof"))
+        return redirect(reverse("plugins:netbox_graph_explorer:spof"))
 
     def get(self, request):
         job, spofs = latest_result()
@@ -272,7 +272,7 @@ class SinglePointsOfFailureView(PermissionRequiredMixin, View):
         sort = request.GET.get("sort", "devices")
         spofs.sort(key=SPOF_SORTS.get(sort, SPOF_SORTS["devices"]))
         rows = [SpofRow(spof) for spof in spofs]
-        return render(request, "netbox_blast_radius/spof.html", {
+        return render(request, "netbox_graph_explorer/spof.html", {
             "rows": rows,
             "columns": SPOF_COLUMNS,
             "sites": sites,
@@ -300,7 +300,7 @@ class WhatIfView(PermissionRequiredMixin, View):
                 form.add_error("objects", str(error))
             else:
                 context.update(report_context(report, request.user))
-        return render(request, "netbox_blast_radius/what_if.html", context)
+        return render(request, "netbox_graph_explorer/what_if.html", context)
 
 
 
@@ -356,4 +356,4 @@ class ExplorerView(PermissionRequiredMixin, View):
                     "graph_sections": [PanelSection("Results", panel_rows(reach.source, reach.items))],
                 })
         context["form"] = form
-        return render(request, "netbox_blast_radius/explorer.html", context)
+        return render(request, "netbox_graph_explorer/explorer.html", context)

@@ -12,7 +12,7 @@ from vpn.models import L2VPN, L2VPNTermination, Tunnel, TunnelTermination
 
 
 class Command(BaseCommand):
-    help = "Print what the demo data contains, layer by layer, to check what the blast radius can show"
+    help = "Print what the demo data contains, layer by layer, to check what the graph can show"
 
     def section(self, title: str) -> None:
         self.stdout.write(self.style.MIGRATE_HEADING(f"\n{title}"))

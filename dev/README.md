@@ -16,7 +16,7 @@ The ports are not the defaults because other local stacks use 5432, 5433, 6380 a
 `dev/configuration.py` is the NetBox configuration. It is symlinked into NetBox:
 
 ```bash
-ln -sf /home/antoine/tools/perso/netbox/netbox-blast-radius/dev/configuration.py /home/antoine/tools/perso/netbox/netbox/netbox/netbox/configuration.py
+ln -sf /home/antoine/tools/perso/netbox/netbox-graph-explorer/dev/configuration.py /home/antoine/tools/perso/netbox/netbox/netbox/netbox/configuration.py
 ```
 
 ## First installation
@@ -27,7 +27,7 @@ git checkout v4.7.5
 uv venv --python 3.13 venv
 sed 's/psycopg\[c,pool\]/psycopg[binary,pool]/' requirements.txt > /tmp/netbox-requirements.txt
 VIRTUAL_ENV=$PWD/venv uv pip install -r /tmp/netbox-requirements.txt
-VIRTUAL_ENV=$PWD/venv uv pip install -e ../netbox-blast-radius
+VIRTUAL_ENV=$PWD/venv uv pip install -e ../netbox-graph-explorer
 VIRTUAL_ENV=$PWD/venv uv pip install netboxlabs-netbox-custom-objects==1.0.0
 ```
 
@@ -45,7 +45,7 @@ cd /home/antoine/tools/perso/netbox/netbox/netbox
 ## Start
 
 ```bash
-cd /home/antoine/tools/perso/netbox/netbox-blast-radius/dev
+cd /home/antoine/tools/perso/netbox/netbox-graph-explorer/dev
 docker compose up -d --wait
 cd /home/antoine/tools/perso/netbox/netbox/netbox
 ../venv/bin/python manage.py runserver 0.0.0.0:8000
@@ -63,7 +63,7 @@ cd /home/antoine/tools/perso/netbox/netbox/netbox
 Stop `runserver` with Ctrl+C, then:
 
 ```bash
-cd /home/antoine/tools/perso/netbox/netbox-blast-radius/dev
+cd /home/antoine/tools/perso/netbox/netbox-graph-explorer/dev
 docker compose down      # keep the data
 docker compose down -v   # delete the data
 ```
@@ -73,13 +73,13 @@ docker compose down -v   # delete the data
 This deletes all data in the database.
 
 ```bash
-cd /home/antoine/tools/perso/netbox/netbox-blast-radius/dev
+cd /home/antoine/tools/perso/netbox/netbox-graph-explorer/dev
 docker compose exec -T postgres psql -q -U netbox -d postgres -c "DROP DATABASE IF EXISTS netbox;" -c "CREATE DATABASE netbox OWNER netbox;"
 sed -e 's/OWNER TO postgres;/OWNER TO netbox;/' -e "s/set_config('search_path', '', false)/set_config('search_path', 'public', false)/" ../../netbox-demo-data/sql/netbox-demo-v4.7.sql | docker compose exec -T postgres psql -q -U netbox -d netbox -v ON_ERROR_STOP=1 > /dev/null
 cd /home/antoine/tools/perso/netbox/netbox/netbox
 ../venv/bin/python manage.py migrate
 ../venv/bin/python manage.py shell -c "from users.models import User; u = User.objects.get(username='admin'); u.set_password('admin'); u.save()"
-../venv/bin/python manage.py seed_blast_radius_demo
+../venv/bin/python manage.py seed_graph_explorer_demo
 ```
 
 The two `sed` expressions fix the dump on the fly. The dump file is not changed:
@@ -94,8 +94,8 @@ The cable paths in the dump are complete. If they are empty after a change, run 
 Run them from `/home/antoine/tools/perso/netbox/netbox/netbox`:
 
 ```bash
-../venv/bin/python manage.py blast_radius_inventory          # what the data contains, per layer
-../venv/bin/python manage.py seed_blast_radius_demo          # add the demo objects (idempotent)
-../venv/bin/python manage.py blast_radius dmi01-scranton-rtr01
-../venv/bin/python manage.py test netbox_blast_radius --keepdb
+../venv/bin/python manage.py graph_explorer_inventory          # what the data contains, per layer
+../venv/bin/python manage.py seed_graph_explorer_demo          # add the demo objects (idempotent)
+../venv/bin/python manage.py graph_explorer dmi01-scranton-rtr01
+../venv/bin/python manage.py test netbox_graph_explorer --keepdb
 ```

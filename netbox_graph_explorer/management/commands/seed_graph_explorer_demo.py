@@ -29,7 +29,7 @@ from virtualization.models import Cluster, ClusterType, VirtualMachine, VMInterf
 from vpn.choices import L2VPNTypeChoices, TunnelEncapsulationChoices, TunnelTerminationRoleChoices
 from vpn.models import L2VPN, L2VPNTermination, Tunnel, TunnelGroup, TunnelTermination
 
-DEMO_TAG = "blast-radius-demo"
+DEMO_TAG = "graph-explorer-demo"
 HUB_SITE = "DM-Scranton"
 PEER_SITES = ("DM-Stamford", "DM-Yonkers")
 VOICE_SITES = ("DM-Scranton", "DM-Stamford", "DM-Nashua")
@@ -68,7 +68,7 @@ APPLICATION_FIELDS = (
 
 
 class Command(BaseCommand):
-    help = "Add a small, realistic set of objects on top of the demo data so every blast radius layer has content (idempotent)"
+    help = "Add a small, realistic set of objects on top of the demo data so every graph layer has content (idempotent)"
 
     def handle(self, *args, **options) -> None:
         self.created: list[models.Model] = []

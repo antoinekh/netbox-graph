@@ -11,7 +11,7 @@ from vpn.choices import TunnelTerminationRoleChoices
 
 from .graph import Layer, build_graph, contacts_for, layer_edges, node_key, physical_graph
 
-PLUGIN_NAME = "netbox_blast_radius"
+PLUGIN_NAME = "netbox_graph_explorer"
 
 # Objects whose failure the curated layers can follow. A tag, a tenant or a device type does not fail: a change on it
 # is a change impact question.
@@ -122,7 +122,7 @@ def find_roots(physical: nx.MultiGraph, settings: Settings) -> set[str]:
         roots |= {key for key, data in physical.nodes(data=True) if data["model"] == "circuits.providernetwork"}
     roots |= {key for key, data in physical.nodes(data=True) if data.get("circuit_type") in settings.root_circuit_types}
 
-    # A site that cannot reach any root uses its highest-tier devices as roots, so it still has a blast radius.
+    # A site that cannot reach any root uses its highest-tier devices as roots, so its devices still have a direction.
     reachable = _reachable(physical, roots)
     devices_by_site: dict[str, list[str]] = defaultdict(list)
     for key, data in physical.nodes(data=True):

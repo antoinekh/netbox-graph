@@ -12,13 +12,13 @@
           {% render_field field %}
         {% endfor %}
         <div class="text-end">
-          <a href="{% url 'plugins:netbox_blast_radius:what_if' %}" class="btn btn-outline-secondary">Reset</a>
+          <a href="{% url 'plugins:netbox_graph_explorer:what_if' %}" class="btn btn-outline-secondary">Reset</a>
           <button type="submit" class="btn btn-primary">Simulate</button>
         </div>
       </div>
     </div>
   </form>
   {% if report %}
-    {% include 'netbox_blast_radius/inc/impact_report.html' with show_failed=True %}
+    {% include 'netbox_graph_explorer/inc/impact_report.html' with show_failed=True %}
   {% endif %}
 {% endblock content %}

@@ -1,5 +1,5 @@
 # Services only: NetBox itself runs from source on the host.
-name: netbox-blast-radius
+name: netbox-graph-explorer
 
 services:
   postgres:

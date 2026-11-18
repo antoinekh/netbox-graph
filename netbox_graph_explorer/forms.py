@@ -97,7 +97,7 @@ class WhatIfForm(forms.Form):
     def __init__(self, *args, user, **kwargs):
         super().__init__(*args, **kwargs)
         self.user = user
-        self.fields["objects"].widget = APISelectMultiple(api_url=reverse("plugins-api:netbox_blast_radius-api:failable"))
+        self.fields["objects"].widget = APISelectMultiple(api_url=reverse("plugins-api:netbox_graph_explorer-api:failable"))
         # The selected objects must be choices, so the form shows them again after the simulation.
         selected = viewable_failable(self.data.getlist("objects") if self.is_bound else [], user)
         self.fields["objects"].choices = [(key, failable_label(obj)) for key, obj in selected.items()]

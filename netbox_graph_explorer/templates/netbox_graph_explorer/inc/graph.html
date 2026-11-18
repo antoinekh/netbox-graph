@@ -1,52 +1,52 @@
 {% load static %}
 {% if visual.nodes %}
-  <link rel="stylesheet" href="{% static 'netbox_blast_radius/blast_radius.css' %}">
-  <div class="card br-graph" data-blast-graph data-layout="{{ layout }}">
-    <div class="card-header br-graph-header">
+  <link rel="stylesheet" href="{% static 'netbox_graph_explorer/graph_explorer.css' %}">
+  <div class="card ge-graph" data-graph-explorer data-layout="{{ layout }}">
+    <div class="card-header ge-graph-header">
       <h2 class="card-title">{{ graph_title }}</h2>
-      <div class="br-legend">
+      <div class="ge-legend">
         {% for label, state in legend %}
-          <span class="br-chip" data-state="{{ state }}">{{ label }}</span>
+          <span class="ge-chip" data-state="{{ state }}">{{ label }}</span>
         {% endfor %}
       </div>
     </div>
-    <div class="br-body{% if panel %} br-body-with-panel{% endif %}" style="--br-height: {{ height|default:560 }}px">
-      <div class="br-stage">
-        <div class="br-canvas"></div>
-        <div class="br-cards" aria-hidden="true"></div>
-        <div class="br-toolbar" role="toolbar" aria-label="Graph controls">
+    <div class="ge-body{% if panel %} ge-body-with-panel{% endif %}" style="--ge-height: {{ height|default:560 }}px">
+      <div class="ge-stage">
+        <div class="ge-canvas"></div>
+        <div class="ge-cards" aria-hidden="true"></div>
+        <div class="ge-toolbar" role="toolbar" aria-label="Graph controls">
           <button type="button" data-action="zoom-out" title="Zoom out" aria-label="Zoom out"><i class="mdi mdi-minus"></i></button>
           <button type="button" data-action="fit" title="Fit to the frame" aria-label="Fit to the frame"><i class="mdi mdi-fit-to-screen-outline"></i></button>
           <button type="button" data-action="zoom-in" title="Zoom in" aria-label="Zoom in"><i class="mdi mdi-plus"></i></button>
-          <span class="br-separator"></span>
+          <span class="ge-separator"></span>
           <button type="button" data-action="direction" title="Draw top to bottom" aria-label="Draw top to bottom"><i class="mdi mdi-arrow-down"></i></button>
           <button type="button" data-action="labels" title="Show every relationship name" aria-label="Show every relationship name" aria-pressed="false"><i class="mdi mdi-label-outline"></i></button>
-          <span class="br-separator"></span>
+          <span class="ge-separator"></span>
           <button type="button" data-action="open" title="Open the selected object" aria-label="Open the selected object" disabled><i class="mdi mdi-open-in-new"></i></button>
         </div>
       </div>
       {% if panel %}
-        <aside class="br-panel" aria-label="Results">
-          <div class="br-panel-head">
+        <aside class="ge-panel" aria-label="Results">
+          <div class="ge-panel-head">
             <input type="search" class="form-control form-control-sm" data-panel-filter placeholder="Filter by name" aria-label="Filter the results by name">
           </div>
-          <div class="br-panel-list">
+          <div class="ge-panel-list">
             {% for section in panel %}
-              <section class="br-section">
-                <h3 class="br-section-title">{{ section.title }} <span class="br-count">{{ section.rows|length }}</span></h3>
+              <section class="ge-section">
+                <h3 class="ge-section-title">{{ section.title }} <span class="ge-count">{{ section.rows|length }}</span></h3>
                 {% if section.rows %}
-                  <ul class="br-rows">
+                  <ul class="ge-rows">
                     {% for row in section.rows %}
-                      <li class="br-row" data-path="{{ row.keys|join:',' }}" data-name="{{ row.name|lower }}">
-                        <button type="button" class="br-row-main" aria-expanded="false">
-                          <span class="br-row-name">{{ row.name }}</span>
-                          <span class="br-row-type">{{ row.type }}</span>
-                          <span class="br-hops">{{ row.hops }} hop{{ row.hops|pluralize }}</span>
+                      <li class="ge-row" data-path="{{ row.keys|join:',' }}" data-name="{{ row.name|lower }}">
+                        <button type="button" class="ge-row-main" aria-expanded="false">
+                          <span class="ge-row-name">{{ row.name }}</span>
+                          <span class="ge-row-type">{{ row.type }}</span>
+                          <span class="ge-hops">{{ row.hops }} hop{{ row.hops|pluralize }}</span>
                         </button>
-                        <ol class="br-steps" hidden>
+                        <ol class="ge-steps" hidden>
                           {% for step in row.steps %}
                             <li>
-                              {% if step.relation %}<span class="br-step-relation">{{ step.relation }}</span>{% endif %}
+                              {% if step.relation %}<span class="ge-step-relation">{{ step.relation }}</span>{% endif %}
                               {% if step.url %}<a href="{{ step.url }}">{{ step.name }}</a>{% else %}<span>{{ step.name }}</span>{% endif %}
                             </li>
                           {% endfor %}
@@ -55,7 +55,7 @@
                     {% endfor %}
                   </ul>
                 {% else %}
-                  <p class="br-empty">None</p>
+                  <p class="ge-empty">None</p>
                 {% endif %}
               </section>
             {% endfor %}
@@ -64,7 +64,7 @@
       {% endif %}
     </div>
   </div>
-  {{ visual|json_script:"blast-radius-graph" }}
-  <script src="{% static 'netbox_blast_radius/cytoscape.min.js' %}"></script>
-  <script src="{% static 'netbox_blast_radius/blast_radius.js' %}"></script>
+  {{ visual|json_script:"graph-explorer-data" }}
+  <script src="{% static 'netbox_graph_explorer/cytoscape.min.js' %}"></script>
+  <script src="{% static 'netbox_graph_explorer/graph_explorer.js' %}"></script>
 {% endif %}

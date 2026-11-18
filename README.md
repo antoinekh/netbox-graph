@@ -1,4 +1,4 @@
-# netbox-blast-radius
+# netbox-graph-explorer
 
 A proof-of-concept NetBox plugin that answers one question from the data already in NetBox: **if I change this asset, which other assets are impacted?** It also answers the questions around it: what does this asset depend on, how are two assets linked, what really breaks if it fails, and where are the single points of failure.
 
@@ -34,13 +34,13 @@ No plugin table: the plugin reads NetBox and builds a graph in memory with [netw
 
 | Question | Where | Example from the demo |
 |----------|-------|-----------------------|
-| If I change A, which assets are impacted? | Impact tab, Dependency explorer, `blast_radius A` | A change on `dmi01-scranton-rtr01` reaches 114 assets: the 12 branch routers that name it as their WAN hub and what sits behind them, the Scranton switch, ESXi hosts, cluster and 4 VMs, 2 tunnels, a voice L2VPN, 2 applications (custom objects) and 32 IP addresses |
+| If I change A, which assets are impacted? | Impact tab, Dependency explorer, `graph_explorer A` | A change on `dmi01-scranton-rtr01` reaches 114 assets: the 12 branch routers that name it as their WAN hub and what sits behind them, the Scranton switch, ESXi hosts, cluster and 4 VMs, 2 tunnels, a voice L2VPN, 2 applications (custom objects) and 32 IP addresses |
 | Any type, any relation? | The same, on any object | A change on the site `DM-Scranton` reaches its 7 prefixes (generic `scope` key) and the 2 applications whose `site` field points to it |
 | Only some types, layers, within some hops? | The same, with the type, layer, depth and result filters | Only the tunnels within 3 hops of `dmi01-scranton-rtr01`: `DMVPN-DM` and `Stamford-Yonkers` |
 | What does A depend on? | Impact tab, Dependency explorer | `dm-erp01` depends on its cluster, both ESXi hosts, the switch, the router, two circuits, the MPLS cloud, the PDU, a feed and a panel |
 | Which objects of type T sit behind A? | Dependency explorer, Dependencies mode | 4 virtual machines behind `Scranton Feed A` |
 | How are A and B linked? | Dependency explorer, Path mode | `ncsu117-distswitch1` and `ncsu128-distswitch1`: 2 paths of 8 hops, one through each core switch |
-| If A fails, what loses service? | What if page, `blast_radius --failure A` | `ncsu-coreswitch1` fails: nothing, the buildings keep the second core switch |
+| If A fails, what loses service? | What if page, `graph_explorer --failure A` | `ncsu-coreswitch1` fails: nothing, the buildings keep the second core switch |
 | Where are the single points of failure? | Single points of failure page | `Scranton Feed A`: 5 devices, 4 VMs, 2 services |
 | What is A directly linked to? | Dependencies tab, on every model | Forward and reverse fields, generic relations, object custom fields and custom object fields, each classed impact or context |
 
@@ -217,7 +217,7 @@ Types accept any model: the label (`vpn.tunnel`, `ipam.prefix`), the short name 
 Example: only the tunnels that depend on the hub router, within 3 hops. `Stamford-Yonkers` is there because both of its peers name the hub in their `wan_hub` custom field; follow only the curated layers to leave that link out:
 
 ```text
-$ manage.py blast_radius dmi01-scranton-rtr01 --types tunnel --max-depth 3
+$ manage.py graph_explorer dmi01-scranton-rtr01 --types tunnel --max-depth 3
 Change on device dmi01-scranton-rtr01
 
 Impacted by the change (2)
@@ -289,12 +289,12 @@ With the build done once per process, the queries stay fast at ×100. What remai
 
 The Dependency explorer follows the two modes of Infrahub Graph Traversal (Infrahub 1.10 and later), on NetBox data:
 
-| Infrahub Graph Traversal | netbox-blast-radius |
+| Infrahub Graph Traversal | netbox-graph-explorer |
 |--------------------------|---------------------|
 | Dependencies mode: source object, target kinds, max depth, max results | Dependencies mode: source, target types, direction, max depth, max results |
 | Each target with its path, select a result to highlight it | Each result with its path and relationship names, select a row to highlight it |
 | Path mode: shortest paths only, or every path | Path mode: shortest paths only, or every path within the max depth, up to the max paths |
-| `InfrahubReachableNodes` GraphQL query | `GET /api/plugins/blast-radius/dependencies/` |
+| `InfrahubReachableNodes` GraphQL query | `GET /api/plugins/graph-explorer/dependencies/` |
 | The schema decides which relationships to follow | Every stored relation is followed; the curated layers decide where the field direction is wrong (cables oriented from the roots, tunnel roles), and the layer filter narrows the search |
 | Exposure, not impact | Change impact is exposure; failure simulation adds the redundancy rules that Infrahub leaves to custom checks |
 | Branch and time on every edge | Not available: the graph is the current state of NetBox |
@@ -326,13 +326,13 @@ The next step before a graph database is cheaper: keep the graph in memory betwe
 |------|-----|---------|
 | Impact tab | `/<object>/impact/` on every model with a page, plugin models included | Filter bar (target types, layers, max depth, max results), change impact with the dependency graph, impacted assets with their paths, what the object depends on, contacts to notify; buttons to simulate a failure and to open the explorer |
 | Dependencies tab | `/<object>/dependencies/` on every model with a page | Direct relations, impact and context columns, with the storage pattern of each |
-| Dependency explorer | `/plugins/blast-radius/explorer/` | Dependencies mode and Path mode. The object lists offer the curated assets; any object works as a source through `?source=<key>`, from its Impact tab or from a link, for example `?source=netbox_custom_objects.table3model:1` |
-| What if | `/plugins/blast-radius/what-if/?objects=<key>` | One search field across every type that can fail; select one or more objects and simulate their failure. The Impact tab and the SPOF page link to it with the object selected |
-| Single points of failure | `/plugins/blast-radius/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown; "Run now" (permission `core.add_job`) queues a run |
+| Dependency explorer | `/plugins/graph-explorer/explorer/` | Dependencies mode and Path mode. The object lists offer the curated assets; any object works as a source through `?source=<key>`, from its Impact tab or from a link, for example `?source=netbox_custom_objects.table3model:1` |
+| What if | `/plugins/graph-explorer/what-if/?objects=<key>` | One search field across every type that can fail; select one or more objects and simulate their failure. The Impact tab and the SPOF page link to it with the object selected |
+| Single points of failure | `/plugins/graph-explorer/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown; "Run now" (permission `core.add_job`) queues a run |
 
 A tab needs a URL route for its model; NetBox skips a tab without one. Custom object pages build their own routes, so they get no plugin tab: open a custom object in the explorer instead.
 
-The explorer, the What if page and the SPOF page are in the Plugins menu, under Blast Radius.
+The explorer, the What if page and the SPOF page are in the Plugins menu, under Graph Explorer.
 
 ### The graph view
 
@@ -349,7 +349,7 @@ The graph follows the Infrahub Graph Traversal view, inside the NetBox look:
 - A large answer starts at a readable zoom on the source, instead of a frame of dots. Fit shows everything.
 - The view follows the NetBox light and dark themes. Motion follows the reduced motion setting of the system.
 
-How it is built: [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN), draws the links and handles zoom and pan. The cards are HTML elements in a layer that follows the Cytoscape viewport, so their text stays sharp at any zoom and takes the NetBox fonts and colours from CSS. The layout is computed in `blast_radius.js`: a breadth-first search gives the column of each object, and a few barycenter sweeps order each column to reduce crossings. There is no PNG export: a canvas export would lose the HTML cards.
+How it is built: [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN), draws the links and handles zoom and pan. The cards are HTML elements in a layer that follows the Cytoscape viewport, so their text stays sharp at any zoom and takes the NetBox fonts and colours from CSS. The layout is computed in `graph_explorer.js`: a breadth-first search gives the column of each object, and a few barycenter sweeps order each column to reduce crossings. There is no PNG export: a canvas export would lose the HTML cards.
 
 ## REST API
 
@@ -357,34 +357,34 @@ All endpoints are read-only and return JSON. Objects are named by their key, `ap
 
 | Endpoint | Answer |
 |----------|--------|
-| `GET /api/plugins/blast-radius/devices/<id>/impact/?types=&layers=&max_depth=&max_results=` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
-| `GET /api/plugins/blast-radius/impact/?object=<key>&types=&layers=&max_depth=&max_results=` | Change impact of any object of the graph, custom objects included |
-| `GET /api/plugins/blast-radius/dependencies/?source=<key>&types=&layers=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
-| `GET /api/plugins/blast-radius/path/?a=<key>&b=<key>&max_hops=10&max_paths=10&shortest=true\|false` | Path mode |
-| `GET /api/plugins/blast-radius/devices/<id>/failure/` | Failure simulation of a device |
-| `GET /api/plugins/blast-radius/failable/?q=` | The objects that can fail, of every type at once, in the format of a NetBox list (the What if search field reads it) |
+| `GET /api/plugins/graph-explorer/devices/<id>/impact/?types=&layers=&max_depth=&max_results=` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
+| `GET /api/plugins/graph-explorer/impact/?object=<key>&types=&layers=&max_depth=&max_results=` | Change impact of any object of the graph, custom objects included |
+| `GET /api/plugins/graph-explorer/dependencies/?source=<key>&types=&layers=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
+| `GET /api/plugins/graph-explorer/path/?a=<key>&b=<key>&max_hops=10&max_paths=10&shortest=true\|false` | Path mode |
+| `GET /api/plugins/graph-explorer/devices/<id>/failure/` | Failure simulation of a device |
+| `GET /api/plugins/graph-explorer/failable/?q=` | The objects that can fail, of every type at once, in the format of a NetBox list (the What if search field reads it) |
 
 ```bash
 curl -s -H "Authorization: Bearer nbt_<key>.<token>" \
-  "http://localhost:8000/api/plugins/blast-radius/impact/?object=dcim.device:9&types=tunnel&max_depth=3"
+  "http://localhost:8000/api/plugins/graph-explorer/impact/?object=dcim.device:9&types=tunnel&max_depth=3"
 ```
 
 ## Command line
 
 ```bash
-manage.py blast_radius dmi01-scranton-rtr01                          # change impact of a device
-manage.py blast_radius dmi01-scranton-rtr01 --types tunnel --max-depth 3
-manage.py blast_radius feed:"Scranton Feed A" --types vm --max-results 10
-manage.py blast_radius site:DM-Scranton --types prefix,application   # any type, custom objects included
-manage.py blast_radius application:ERP --layers references           # what a custom object depends on
-manage.py blast_radius dcim.site:10                                  # any object by its key
-manage.py blast_radius --failure circuit:KKDG4923 circuit:1002840283  # failure of several objects
-manage.py blast_radius --path ncsu117-distswitch1 ncsu128-distswitch1  # paths between two objects
-manage.py blast_radius --path --all-paths --hops 10 A B              # every path within 10 hops
-manage.py blast_radius --relations dmi01-scranton-rtr01              # direct relations
-manage.py blast_radius --spof --site DM-Scranton                     # single points of failure
-manage.py blast_radius_inventory                                     # what the data contains, per layer
-manage.py seed_blast_radius_demo                                     # add the demo objects (idempotent)
+manage.py graph_explorer dmi01-scranton-rtr01                          # change impact of a device
+manage.py graph_explorer dmi01-scranton-rtr01 --types tunnel --max-depth 3
+manage.py graph_explorer feed:"Scranton Feed A" --types vm --max-results 10
+manage.py graph_explorer site:DM-Scranton --types prefix,application   # any type, custom objects included
+manage.py graph_explorer application:ERP --layers references           # what a custom object depends on
+manage.py graph_explorer dcim.site:10                                  # any object by its key
+manage.py graph_explorer --failure circuit:KKDG4923 circuit:1002840283  # failure of several objects
+manage.py graph_explorer --path ncsu117-distswitch1 ncsu128-distswitch1  # paths between two objects
+manage.py graph_explorer --path --all-paths --hops 10 A B              # every path within 10 hops
+manage.py graph_explorer --relations dmi01-scranton-rtr01              # direct relations
+manage.py graph_explorer --spof --site DM-Scranton                     # single points of failure
+manage.py graph_explorer_inventory                                     # what the data contains, per layer
+manage.py seed_graph_explorer_demo                                     # add the demo objects (idempotent)
 ```
 
 A bare name is a device. Other objects take a prefix: `panel:`, `feed:`, `circuit:` (circuit ID), `network:` (provider network), `cable:` (cable ID), `cluster:`, `vm:`, `tunnel:`, `l2vpn:`, `vlan:` (VLAN ID). Any other type works as `<type>:<name>`, with the same type names as `--types`: the object is found by `name`, else by `slug` (`devicetype:isr1111`), else by ID. `<app_label.model>:<id>` names any object by its graph key.
@@ -395,8 +395,8 @@ In `manage.py nbshell`, a script or a custom check:
 
 ```python
 from dcim.models import Device
-from netbox_blast_radius.impact import Direction, Explorer, Limits, resolve_types
-from netbox_blast_radius.simulation import simulate_failure
+from netbox_graph_explorer.impact import Direction, Explorer, Limits, resolve_types
+from netbox_graph_explorer.simulation import simulate_failure
 
 explorer = Explorer()                       # builds the graph once
 router = Device.objects.get(name="dmi01-scranton-rtr01")
@@ -415,10 +415,10 @@ Reuse one `Explorer` for several questions: the graph is built only once.
 ## Configuration
 
 ```python
-PLUGINS = ["netbox_blast_radius"]
+PLUGINS = ["netbox_graph_explorer"]
 
 PLUGINS_CONFIG = {
-    "netbox_blast_radius": {
+    "netbox_graph_explorer": {
         "root_roles": ["core-switch"],
         "root_provider_networks": True,
         "root_circuit_types": ["internet"],
@@ -450,7 +450,7 @@ The plugin needs NetBox 4.7 and `networkx`.
 
 ```bash
 source /opt/netbox/venv/bin/activate
-pip install -e /path/to/netbox-blast-radius
+pip install -e /path/to/netbox-graph-explorer
 ```
 
 Add the plugin to `PLUGINS` in `configuration.py` and restart NetBox. There is no migration: the plugin has no model.
@@ -459,7 +459,7 @@ The local development environment (NetBox from source, PostgreSQL and Redis in D
 
 ## Demo data
 
-The NetBox demo data has cables, circuits and power outlets, but no tunnel, no L2VPN, no cabled power feed, no cluster host and no object custom field. `seed_blast_radius_demo` adds a small, realistic set on top of it, tagged `blast-radius-demo`, and can run again without creating anything twice:
+The NetBox demo data has cables, circuits and power outlets, but no tunnel, no L2VPN, no cabled power feed, no cluster host and no object custom field. `seed_graph_explorer_demo` adds a small, realistic set on top of it, tagged `graph-explorer-demo`, and can run again without creating anything twice:
 
 | Layer | Added objects |
 |-------|---------------|
@@ -476,7 +476,7 @@ The NetBox demo data has cables, circuits and power outlets, but no tunnel, no L
 
 ```bash
 cd /path/to/netbox/netbox
-python manage.py test netbox_blast_radius --keepdb
+python manage.py test netbox_graph_explorer --keepdb
 ```
 
 52 tests cover relation discovery (the four patterns, generic keys found from the metadata, hidden reverse fields), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), the references layer (tags, device types, object custom fields, generic keys, excluded models), the parts of a result, the filters (max depth, max results with the cut flag, target types that keep the path objects in the graph, layers), type names, paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the Impact tab on any model, the graph cache (one build, a logged create, update, tag change and delete applied in place, a logged cable that rebuilds the curated layers, an unlogged change that waits for the next build), the default max results, the single points of failure job and its permission, the explorer with any source, the API, and permissions (no view permission, hidden objects).
@@ -536,7 +536,7 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 ## Code layout
 
 ```text
-netbox_blast_radius/
+netbox_graph_explorer/
   graph.py          build_graph(): the five curated layers, node and edge attributes, describe(), contacts to notify
   references.py     add_references_layer(): every other stored link, of every model
   relations.py      discover_relations(), EDGE_CLASSES (impact or context), LINK_MODELS, ignored models
@@ -548,7 +548,7 @@ netbox_blast_radius/
   forms.py          filters of the Impact tab and the explorer, What if form
   views.py          tabs, explorer, What if and SPOF pages
   api/              REST endpoints
-  management/       blast_radius, blast_radius_inventory, seed_blast_radius_demo
+  management/       graph_explorer, graph_explorer_inventory, seed_graph_explorer_demo
   templates/, static/   pages, graph script, Cytoscape.js
   tests/
 docs/               draw.io SVG diagrams

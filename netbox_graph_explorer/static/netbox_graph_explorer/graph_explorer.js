@@ -1,15 +1,15 @@
-function drawBlastRadiusGraph() {
-  const source = document.getElementById("blast-radius-graph");
-  const root = document.querySelector("[data-blast-graph]");
+function drawGraphExplorer() {
+  const source = document.getElementById("graph-explorer-data");
+  const root = document.querySelector("[data-graph-explorer]");
   if (!source || !root || typeof cytoscape === "undefined") {
     return;
   }
   const data = JSON.parse(source.textContent);
-  const stage = root.querySelector(".br-stage");
-  const container = root.querySelector(".br-canvas");
-  const cardLayer = root.querySelector(".br-cards");
-  const legend = root.querySelector(".br-legend");
-  const toolbar = root.querySelector(".br-toolbar");
+  const stage = root.querySelector(".ge-stage");
+  const container = root.querySelector(".ge-canvas");
+  const cardLayer = root.querySelector(".ge-cards");
+  const legend = root.querySelector(".ge-legend");
+  const toolbar = root.querySelector(".ge-toolbar");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   // A failure spreads along links that have no direction, so its graph has no arrows.
   const directed = root.dataset.layout !== "force";
@@ -44,19 +44,19 @@ function drawBlastRadiusGraph() {
   //
 
   const badgeLabels = {};
-  legend.querySelectorAll(".br-chip[data-state]").forEach((chip) => {
+  legend.querySelectorAll(".ge-chip[data-state]").forEach((chip) => {
     badgeLabels[chip.dataset.state] = chip.textContent.trim();
   });
 
   const cards = new Map();
   const sizes = new Map();
   data.nodes.forEach((node) => {
-    const card = element("div", "br-card", "");
+    const card = element("div", "ge-card", "");
     card.dataset.state = node.state;
     if (BADGE_STATES.includes(node.state) && badgeLabels[node.state]) {
-      card.append(element("span", "br-badge", badgeLabels[node.state]));
+      card.append(element("span", "ge-badge", badgeLabels[node.state]));
     }
-    card.append(element("div", "br-card-name", node.label), element("div", "br-card-type", capitalize(node.type)));
+    card.append(element("div", "ge-card-name", node.label), element("div", "ge-card-type", capitalize(node.type)));
     cardLayer.append(card);
     cards.set(node.id, card);
   });
@@ -345,7 +345,7 @@ function drawBlastRadiusGraph() {
     ["dotted", "Context", layers.has("context")],
   ].forEach(([style, label, present]) => {
     if (present) {
-      const chip = element("span", "br-chip br-line", label);
+      const chip = element("span", "ge-chip ge-line", label);
       chip.dataset.line = style;
       legend.append(chip);
     }
@@ -372,10 +372,10 @@ function drawBlastRadiusGraph() {
     rows.forEach((row) => {
       const active = row.dataset.path === path;
       row.classList.toggle(row.tagName === "TR" ? "table-active" : "is-active", active);
-      const steps = row.querySelector(".br-steps");
+      const steps = row.querySelector(".ge-steps");
       if (steps) {
         steps.hidden = !active;
-        row.querySelector(".br-row-main").setAttribute("aria-expanded", String(active));
+        row.querySelector(".ge-row-main").setAttribute("aria-expanded", String(active));
       }
     });
   }
@@ -418,7 +418,7 @@ function drawBlastRadiusGraph() {
   }
 
   rows.forEach((row) => {
-    const trigger = row.querySelector(".br-row-main") || row;
+    const trigger = row.querySelector(".ge-row-main") || row;
     if (row.tagName === "TR") {
       row.style.cursor = "pointer";
     }
@@ -469,7 +469,7 @@ function drawBlastRadiusGraph() {
   if (filter) {
     filter.addEventListener("input", () => {
       const text = filter.value.trim().toLowerCase();
-      root.querySelectorAll(".br-row").forEach((row) => {
+      root.querySelectorAll(".ge-row").forEach((row) => {
         row.hidden = Boolean(text) && !row.dataset.name.includes(text);
       });
     });
@@ -541,7 +541,7 @@ function drawBlastRadiusGraph() {
 
 // The result tables come after the graph in the page, and the card sizes need the NetBox font.
 (function () {
-  const start = () => (document.fonts ? document.fonts.ready : Promise.resolve()).then(drawBlastRadiusGraph);
+  const start = () => (document.fonts ? document.fonts.ready : Promise.resolve()).then(drawGraphExplorer);
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start);
   } else {

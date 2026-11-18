@@ -1,12 +1,12 @@
 from netbox.plugins import PluginConfig
 
 
-class BlastRadiusConfig(PluginConfig):
-    name = "netbox_blast_radius"
-    verbose_name = "Blast Radius"
-    description = "What breaks if this object fails, and what does it depend on"
+class GraphExplorerConfig(PluginConfig):
+    name = "netbox_graph_explorer"
+    verbose_name = "Graph Explorer"
+    description = "Explore NetBox as a graph: dependencies, the impact of a change, the effect of a failure"
     version = "0.1.0"
-    base_url = "blast-radius"
+    base_url = "graph-explorer"
     min_version = "4.7.0"
     max_version = "4.7.99"
     default_settings = {
@@ -36,4 +36,4 @@ class BlastRadiusConfig(PluginConfig):
         from . import jobs  # noqa: F401
 
 
-config = BlastRadiusConfig
+config = GraphExplorerConfig
