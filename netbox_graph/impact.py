@@ -26,7 +26,7 @@ EXPLORABLE_MODELS = (
     "vpn.tunnel", "vpn.l2vpn", "ipam.vlan", "ipam.ipaddress",
 )
 
-# The same short names as the object prefixes of the netbox_graph command.
+# Short names for the types that the filters and the netbox_graph command use most.
 TYPE_ALIASES = {
     "vm": "virtualization.virtualmachine",
     "ip": "ipam.ipaddress",

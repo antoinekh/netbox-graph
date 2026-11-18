@@ -26,6 +26,7 @@ from vpn.models import Tunnel, TunnelTermination
 from netbox_graph.cache import GRAPH
 from netbox_graph.impact import Explorer, Limits, resolve_types
 from netbox_graph.jobs import SinglePointsOfFailureJob
+from netbox_graph.management.commands.netbox_graph import Command
 from netbox_graph.relations import EdgeClass, RelationKind, discover_relations
 from netbox_graph.simulation import State, simulate_failure
 
@@ -495,6 +496,14 @@ class CommandTest(TestCase):
 
         with self.assertRaisesMessage(CommandError, "has no cable"):
             call_command("netbox_graph", f"dcim.interface:{interface.pk}", "--failure", stdout=StringIO())
+
+    def test_an_object_is_found_by_name_before_its_id(self):
+        router = make_device("router", "router")
+        named_like_an_id = make_device(str(router.pk), "router")
+
+        self.assertEqual(Command().resolve(f"device:{router.pk}"), named_like_an_id)
+        self.assertEqual(Command().resolve(f"dcim.device:{named_like_an_id.pk}"), named_like_an_id)
+        self.assertEqual(Command().resolve("router"), router)
 
 
 class ImpactTabTest(RedundantTopology, TestCase):

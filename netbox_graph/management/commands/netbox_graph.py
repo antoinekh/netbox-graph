@@ -1,12 +1,7 @@
-from circuits.models import Circuit, ProviderNetwork
-from dcim.models import Cable, Device, PowerFeed, PowerPanel
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist
 from django.core.management.base import BaseCommand, CommandError
 from django.db import models
-from ipam.models import VLAN
-from virtualization.models import Cluster, VirtualMachine
-from vpn.models import L2VPN, Tunnel
 
 from ...graph import build_graph
 from ...impact import (
@@ -22,21 +17,6 @@ from ...impact import (
 )
 from ...relations import EdgeClass, discover_relations
 from ...simulation import ImpactReport, simulate_failure, single_points_of_failure
-
-# An object is named `<prefix>:<name>`, `<type>:<name, slug or pk>` or `<app_label.model>:<pk>`; a bare name is a device.
-PREFIXES: dict[str, tuple[type[models.Model], str]] = {
-    "device": (Device, "name"),
-    "panel": (PowerPanel, "name"),
-    "feed": (PowerFeed, "name"),
-    "circuit": (Circuit, "cid"),
-    "network": (ProviderNetwork, "name"),
-    "cable": (Cable, "pk"),
-    "cluster": (Cluster, "name"),
-    "vm": (VirtualMachine, "name"),
-    "tunnel": (Tunnel, "name"),
-    "l2vpn": (L2VPN, "name"),
-    "vlan": (VLAN, "pk"),
-}
 
 
 class Command(BaseCommand):
@@ -87,33 +67,37 @@ class Command(BaseCommand):
             raise CommandError("give one object (change impact), objects with --failure, two with --path, or --spof")
 
     def resolve(self, name: str) -> models.Model:
+        """`<type>:<name>` or `<type>:<pk>`, with the type names of `--types`; a bare name is a device."""
         prefix, separator, value = name.partition(":")
         if not separator:
             prefix, value = "device", name
-        if prefix in PREFIXES:
-            model, field = PREFIXES[prefix]
-        else:
-            try:
-                (label,) = resolve_types([prefix])
-            except ValueError as error:
-                raise CommandError(str(error)) from error
-            model = apps.get_model(label)
-            field = "pk" if value.isdigit() else self.lookup_field(model)
         try:
-            return model.objects.get(**{field: value})
-        except (model.DoesNotExist, model.MultipleObjectsReturned, ValueError) as error:
-            raise CommandError(f"{model._meta.verbose_name} {value!r}: {error}") from error
+            (label,) = resolve_types([prefix])
+        except ValueError as error:
+            raise CommandError(str(error)) from error
+        model = apps.get_model(label)
+        # A circuit ID or a device name can be all digits, so the name is tried before the primary key.
+        lookups = [{field: value} for field in self.lookup_fields(model)]
+        if value.isdigit():
+            lookups.append({"pk": value})
+        for lookup in lookups:
+            matches = list(model.objects.filter(**lookup)[:2])
+            if len(matches) > 1:
+                raise CommandError(f"{model._meta.verbose_name} {value!r} matches more than one object")
+            if matches:
+                return matches[0]
+        raise CommandError(f"{model._meta.verbose_name} {value!r} does not exist")
 
     @staticmethod
-    def lookup_field(model: type[models.Model]) -> str:
-        """`name` when the model has one, else `slug` (device types), else the primary key."""
-        for name in ("name", "slug"):
+    def lookup_fields(model: type[models.Model]) -> list[str]:
+        """The first of `name`, `slug` (device types) or `cid` (circuits) that the model has."""
+        for name in ("name", "slug", "cid"):
             try:
                 model._meta.get_field(name)
             except FieldDoesNotExist:
                 continue
-            return name
-        return "pk"
+            return [name]
+        return []
 
     def print_report(self, report: ImpactReport) -> None:
         self.stdout.write(self.style.MIGRATE_HEADING("Failed: " + ", ".join(impact.name for impact in report.failed)))

@@ -16,4 +16,4 @@ manage.py netbox_graph_inventory                                     # what the 
 manage.py seed_netbox_graph_demo                                     # add the demo objects (idempotent)
 ```
 
-A bare name is a device. Other objects take a prefix: `panel:`, `feed:`, `circuit:` (circuit ID), `network:` (provider network), `cable:` (cable ID), `cluster:`, `vm:`, `tunnel:`, `l2vpn:`, `vlan:` (VLAN ID). Any other type works as `<type>:<name>`, with the same type names as `--types`: the object is found by `name`, else by `slug` (`devicetype:isr1111`), else by ID. `<app_label.model>:<id>` names any object by its graph key.
+A bare name is a device. Any other object is `<type>:<name>`, with the same type names as `--types` (`panel:`, `feed:`, `circuit:`, `network:`, `cable:`, `vm:`, `devicetype:`...). The object is found by its `name`, its `slug` (`devicetype:isr1111`) or its circuit ID (`circuit:KKDG4923`), then by its ID when the value is a number (`cable:124`, `vlan:7`). `<app_label.model>:<id>` names any object by its graph key.
