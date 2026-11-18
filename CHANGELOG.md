@@ -14,3 +14,4 @@ First proof of concept.
 - Keep one graph per process, built once and updated from the NetBox change log.
 - Filter every answer with the NetBox object permissions.
 - Add the demo seed, the test suite and the documentation.
+- Publish under the MIT license.
