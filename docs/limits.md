@@ -30,6 +30,7 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 **Scale and freshness.**
 
 - The graph is built once per process and updated from the change log. Each web worker keeps its own copy, and a change on a curated object rebuilds the curated layers: see [At a larger scale](performance.md#at-a-larger-scale). Changes that NetBox does not log wait for the next full build (`graph_max_age`).
+- The change log is read in primary key order. Two edits saved at the same moment can commit out of that order, so a process can read the later one first and skip the earlier one. The skipped change also waits for the next full build.
 - The graph view draws every object of the answer. Beyond a few hundred cards it becomes slow and hard to read; use the filters.
 - The single points of failure run in a background job, one simulation per candidate. The page shows a result up to `spof_interval` minutes old, and needs a running `rqworker`.
 - The graph has no time and no branch: it cannot tell the impact of a planned change in a `netbox-branching` branch, as Infrahub does.
@@ -41,5 +42,6 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 - The type of a custom object is named after its type (`application`), but its graph key uses the generated model name (`netbox_custom_objects.table3model:1`).
 - The search fields find what the NetBox search index holds. An object of a model without a search index (a model of another plugin that does not register one) can be a source only through its key in the URL.
 - The tabs are registered once, when NetBox starts. A model added later (a new plugin) needs a restart.
+- The permission filter removes the objects a user may not view and hides them in the paths, but the reason text of a simulated failure ("pinned to host X", "no power (fed by X)") and of a contact to notify names the objects it comes from, even when the user may not view them.
 
 [DEMO.md](../DEMO.md#limits-and-next-steps) lists the next steps.
