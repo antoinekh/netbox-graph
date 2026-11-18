@@ -1,4 +1,7 @@
+from dataclasses import dataclass
+
 from circuits.models import Circuit
+from core.models import ObjectType
 from dcim.choices import InterfaceModeChoices, InterfaceTypeChoices
 from dcim.models import (
     Cable,
@@ -13,6 +16,7 @@ from dcim.models import (
     PowerPortTemplate,
     Site,
 )
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.management.base import BaseCommand
 from django.db import models, transaction
@@ -45,6 +49,24 @@ SCRANTON_VMS = {
 PINNED_VM = ("dm-erp01", "dmi01-scranton-esx01")
 
 
+@dataclass(frozen=True)
+class ApplicationField:
+    """A field of the `application` custom object type: one of each kind of object field."""
+
+    name: str
+    type: str
+    targets: tuple[type[models.Model], ...]
+    polymorphic: bool = False
+
+
+APPLICATION_FIELDS = (
+    ApplicationField("site", "object", (Site,)),
+    ApplicationField("servers", "multiobject", (VirtualMachine,)),
+    ApplicationField("frontend", "object", (VirtualMachine, Device), polymorphic=True),
+    ApplicationField("backends", "multiobject", (IPAddress, VirtualMachine, VLAN), polymorphic=True),
+)
+
+
 class Command(BaseCommand):
     help = "Add a small, realistic set of objects on top of the demo data so every blast radius layer has content (idempotent)"
 
@@ -62,6 +84,8 @@ class Command(BaseCommand):
             self.seed_contacts()
             self.seed_custom_field()
             self.seed_journal()
+            if apps.is_installed("netbox_custom_objects"):
+                self.seed_custom_objects()
 
         for obj in self.created:
             self.stdout.write(f"  created {obj._meta.verbose_name}: {obj}")
@@ -298,3 +322,37 @@ class Command(BaseCommand):
             kind=JournalEntryKindChoices.KIND_WARNING,
             created_by=User.objects.get(username="admin"),
         )
+
+    def seed_custom_objects(self) -> None:
+        """Two applications whose links use the four kinds of custom object fields."""
+        from netbox_custom_objects.models import CustomObjectType, CustomObjectTypeField
+
+        application_type = self.ensure(
+            CustomObjectType,
+            {"slug": "application"},
+            name="application",
+            verbose_name="Application",
+            verbose_name_plural="Applications",
+        )
+        self.ensure(CustomObjectTypeField, {"custom_object_type": application_type, "name": "name"}, type="text", primary=True)
+        for spec in APPLICATION_FIELDS:
+            field = self.ensure(
+                CustomObjectTypeField,
+                {"custom_object_type": application_type, "name": spec.name},
+                type=spec.type,
+                is_polymorphic=spec.polymorphic,
+                related_object_type=None if spec.polymorphic else ObjectType.objects.get_for_model(spec.targets[0]),
+            )
+            if spec.polymorphic:
+                field.related_object_types.set([ObjectType.objects.get_for_model(target) for target in spec.targets])
+
+        application = application_type.get_model()
+        site = Site.objects.get(name=HUB_SITE)
+        vms = {vm.name: vm for vm in VirtualMachine.objects.filter(name__in=SCRANTON_VMS)}
+        voice_vlan = VLAN.objects.get(vid=VOICE_VID, site=site)
+        erp = self.ensure(application, {"name": "ERP"}, site=site, frontend=vms["dm-erp01"])
+        erp.servers.set([vms["dm-erp01"], vms["dm-files01"]])
+        erp.backends.set([IPAddress.objects.get(address=SCRANTON_VMS["dm-files01"]), vms["dm-mail01"]])
+        voice = self.ensure(application, {"name": "Voice"}, site=site, frontend=self.hub_router)
+        voice.servers.set([vms["dm-voip01"]])
+        voice.backends.set([voice_vlan])
