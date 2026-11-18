@@ -14,6 +14,7 @@
 [data-state="target"] { --br-state: var(--tblr-purple); }
 [data-state="degraded"] { --br-state: var(--tblr-yellow); }
 [data-state="ok"] { --br-state: var(--tblr-green); }
+[data-state="notify"] { --br-state: var(--tblr-cyan, #17a2b8); }
 [data-state="path"] { --br-state: var(--tblr-border-color); }
 
 .br-graph-header {

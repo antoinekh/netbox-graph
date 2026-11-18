@@ -258,6 +258,20 @@ class WhatIfTest(RedundantTopology, TestCase):
         self.assertIn({"id": f"dcim.site:{self.core1.site.pk}", "display": "Site 1 (site)"}, [{"id": r["id"], "display": r["display"]} for r in results])
         self.assertIn(f"dcim.device:{self.core1.pk}", [r["id"] for r in results])
 
+    def test_page_draws_healthy_neighbours_and_contacts(self):
+        ContactAssignment.objects.create(
+            object=self.core1,
+            contact=Contact.objects.create(name="NOC"),
+            role=ContactRole.objects.create(name="Operational", slug="operational"),
+        )
+        self.add_permissions("dcim.view_device", "tenancy.view_contact")
+        url = reverse("plugins:netbox_blast_radius:what_if")
+
+        response = self.client.get(url, {"objects": [f"dcim.device:{self.core1.pk}"]})
+
+        drawn = {(node["label"], node["state"]) for node in response.context["report"].visual["nodes"]}
+        self.assertTrue({("core1", "failed"), ("access", "ok"), ("NOC", "notify")} <= drawn)
+
     def test_page_simulates_the_selected_objects(self):
         self.add_permissions("dcim.view_device", "dcim.view_site")
         url = reverse("plugins:netbox_blast_radius:what_if")

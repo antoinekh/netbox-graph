@@ -32,7 +32,9 @@ def viewable_keys(user, keys: Iterable[str]) -> set[str]:
 
 def visible_report(report: ImpactReport, user) -> ImpactReport:
     """The simulation runs on all data; the user only sees the objects they may view."""
-    allowed = viewable_keys(user, [impact.key for impact in [*report.failed, *report.impacted]])
+    # The drawing also holds healthy neighbours, which are neither failed nor impacted.
+    drawn = [node["id"] for node in report.visual.get("nodes", ())]
+    allowed = viewable_keys(user, [*(impact.key for impact in [*report.failed, *report.impacted]), *drawn])
     return replace(
         report,
         failed=[impact for impact in report.failed if impact.key in allowed],

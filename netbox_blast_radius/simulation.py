@@ -395,8 +395,18 @@ def physical_graph_neighbors(graph: nx.MultiDiGraph, key: str) -> set[str]:
 
 VISUAL_MODELS = (
     "dcim.device", "circuits.circuit", "circuits.providernetwork", "dcim.powerpanel", "dcim.powerfeed",
-    "virtualization.cluster", "virtualization.virtualmachine", "vpn.tunnel", "vpn.l2vpn", "ipam.vlan",
+    "virtualization.cluster", "virtualization.virtualmachine", "vpn.tunnel", "vpn.l2vpn", "ipam.vlan", "tenancy.contact",
 )
+
+
+def _drawn_owners(graph: nx.MultiDiGraph, key: str, nodes: dict[str, str]) -> list[str]:
+    """What a contact is linked to on the drawing: the object itself, or the drawn devices of its site."""
+    if key in nodes:
+        return [key]
+    if graph.nodes[key]["model"] == "dcim.site":
+        return [device for _, device, data in graph.out_edges(key, data=True) if data["layer"] == Layer.CONTEXT.value and device in nodes]
+    owners = [p for p in graph.predecessors(key) if graph.nodes[p]["model"] in ("dcim.device", "virtualization.virtualmachine") and p in nodes]
+    return owners[:1]
 
 
 def impacted_subgraph(graph: nx.MultiDiGraph, report: ImpactReport) -> dict:
@@ -427,12 +437,13 @@ def impacted_subgraph(graph: nx.MultiDiGraph, report: ImpactReport) -> dict:
     nodes = {key: state for key, state in states.items() if draws(key)}
     edges: set[tuple[str, str, str]] = set()
     for u, v, data in graph.edges(data=True):
-        # The drawing shows how a failure spreads, which only the curated layers model.
-        if data["layer"] in (Layer.CONTEXT.value, Layer.REFERENCES.value):
+        # The drawing shows how a failure spreads, which only the curated layers model, and who to notify.
+        if data["layer"] == Layer.REFERENCES.value or (data["layer"] == Layer.CONTEXT.value and u not in nodes):
             continue
-        a, b = visual_owner(u), visual_owner(v)
-        if a != b and a in nodes and b in nodes:
-            edges.add((a, b, data["layer"]))
+        for b in _drawn_owners(graph, v, nodes) if data["layer"] == Layer.CONTEXT.value else [visual_owner(v)]:
+            a = visual_owner(u)
+            if a != b and a in nodes and b in nodes:
+                edges.add((a, b, data["layer"]))
     return {
         "nodes": [
             {
