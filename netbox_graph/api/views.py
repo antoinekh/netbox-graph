@@ -1,6 +1,5 @@
 from dataclasses import asdict
 
-from dcim.models import Device
 from django.apps import apps
 from django.http import Http404
 from django.shortcuts import get_object_or_404
@@ -97,28 +96,6 @@ def viewable_object(user, key: str):
     return get_object_or_404(model.objects.restrict(user, "view"), pk=pk)
 
 
-class DeviceImpactView(APIView):
-    # Read by NetBox's TokenPermissions to require dcim.view_device.
-    queryset = Device.objects.all()
-
-    def get(self, request, pk: int) -> Response:
-        device = get_object_or_404(Device.objects.restrict(request.user, "view"), pk=pk)
-        limits = limits_from(request.query_params)
-        with GRAPH.explorer() as explorer:
-            impact = explorer.change_impact(device, limits)
-        return Response(impact_as_dict(visible_change_impact(impact, request.user)))
-
-
-class DeviceFailureView(APIView):
-    queryset = Device.objects.all()
-
-    def get(self, request, pk: int) -> Response:
-        device = get_object_or_404(Device.objects.restrict(request.user, "view"), pk=pk)
-        with GRAPH.explorer() as explorer:
-            report = simulate_failure([device], explorer.graph)
-        return Response(report_as_dict(visible_report(report, request.user)))
-
-
 class ObjectImpactView(APIView):
     """Change impact of any object in the graph: `?object=dcim.device:9&types=tunnel&max_depth=3&max_results=50`."""
 
@@ -132,6 +109,26 @@ class ObjectImpactView(APIView):
                 raise Http404(f"{obj} is not part of the dependency graph")
             impact = explorer.change_impact(obj, limits)
         return Response(impact_as_dict(visible_change_impact(impact, request.user)))
+
+
+class FailureView(APIView):
+    """Failure simulation, as on the What if page: `?objects=dcim.device:9&objects=dcim.cable:124`."""
+
+    permission_classes = (IsAuthenticatedOrLoginNotRequired,)
+
+    def get(self, request) -> Response:
+        keys = request.query_params.getlist("objects")
+        if not keys:
+            raise ValidationError("give at least one object, such as objects=dcim.device:9")
+        if cannot_fail := [key for key in keys if key.partition(":")[0] not in FAILABLE_MODELS]:
+            raise ValidationError(f"these objects cannot fail: {', '.join(cannot_fail)}")
+        objects = [viewable_object(request.user, key) for key in keys]
+        try:
+            with GRAPH.explorer() as explorer:
+                report = simulate_failure(objects, explorer.graph)
+        except ValueError as error:
+            raise ValidationError(str(error)) from error
+        return Response(report_as_dict(visible_report(report, request.user)))
 
 
 class DependenciesView(APIView):

@@ -6,11 +6,10 @@ All endpoints are read-only and return JSON. Objects are named by their key, `ap
 
 | Endpoint | Answer |
 |----------|--------|
-| `GET /api/plugins/graph/devices/<id>/impact/?types=&layers=&max_depth=&max_results=` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
-| `GET /api/plugins/graph/impact/?object=<key>&types=&layers=&max_depth=&max_results=` | Change impact of any object of the graph, custom objects included |
+| `GET /api/plugins/graph/impact/?object=<key>&types=&layers=&max_depth=&max_results=` | Change impact of any object of the graph, custom objects included: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
 | `GET /api/plugins/graph/dependencies/?source=<key>&types=&layers=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
 | `GET /api/plugins/graph/path/?a=<key>&b=<key>&max_hops=10&max_paths=10&shortest=true\|false` | Path mode |
-| `GET /api/plugins/graph/devices/<id>/failure/` | Failure simulation of a device |
+| `GET /api/plugins/graph/failure/?objects=<key>&objects=<key>` | Failure simulation of the objects, as on the What if page: failed objects, impacted objects per layer, graph |
 | `GET /api/plugins/graph/objects/?q=&failable=true` | The objects that match a name, from the NetBox search index, in the format of a NetBox list: every object of the graph, custom objects included, or with `failable=true` only the objects that can fail. The search fields of the explorer and the What if page read it |
 
 ```bash

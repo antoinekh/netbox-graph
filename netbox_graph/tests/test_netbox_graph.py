@@ -388,24 +388,39 @@ class SinglePointsOfFailureJobTest(TestCase):
         enqueue.assert_called_once()
 
 
-class ImpactApiPermissionTest(TestCase):
+class ImpactAndFailureApiTest(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.device = make_device("router", "router")
 
-    def url(self) -> str:
-        return reverse("plugins-api:netbox_graph-api:device_impact", kwargs={"pk": self.device.pk})
+    def get(self, name: str, params: dict):
+        return self.client.get(reverse(f"plugins-api:netbox_graph-api:{name}"), params)
 
-    def test_requires_view_permission(self):
-        self.assertEqual(self.client.get(self.url()).status_code, 403)
+    def test_an_object_the_user_may_not_view_is_not_found(self):
+        self.assertEqual(self.get("impact", {"object": f"dcim.device:{self.device.pk}"}).status_code, 404)
 
     def test_returns_the_change_impact_with_view_permission(self):
         self.add_permissions("dcim.view_device")
 
-        response = self.client.get(self.url())
+        response = self.get("impact", {"object": f"dcim.device:{self.device.pk}"})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["source"]["name"], "router")
+
+    def test_simulates_the_failure_of_the_objects(self):
+        self.add_permissions("dcim.view_device")
+
+        response = self.get("failure", {"objects": [f"dcim.device:{self.device.pk}"]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([impact["name"] for impact in response.json()["failed"]], ["router"])
+
+    def test_failure_rejects_an_object_that_cannot_fail(self):
+        self.add_permissions("dcim.view_manufacturer")
+
+        response = self.get("failure", {"objects": [f"dcim.manufacturer:{self.device.device_type.manufacturer_id}"]})
+
+        self.assertEqual(response.status_code, 400)
 
 
 class DependenciesApiTest(TestCase):
@@ -462,9 +477,9 @@ class DependenciesApiTest(TestCase):
 
     def test_change_impact_hides_the_path_steps_the_user_may_not_view(self):
         self.add_permissions("dcim.view_device", "ipam.view_ipaddress")
-        url = reverse("plugins-api:netbox_graph-api:device_impact", kwargs={"pk": self.core.pk})
+        url = reverse("plugins-api:netbox_graph-api:impact")
 
-        response = self.client.get(url, {"types": "ipam.ipaddress"})
+        response = self.client.get(url, {"object": f"dcim.device:{self.core.pk}", "types": "ipam.ipaddress"})
 
         path = response.json()["impacted"][0]["path"]
         self.assertEqual([step["asset"]["name"] for step in path], ["access", "hidden object", "192.0.2.10/24"])
