@@ -92,7 +92,6 @@ class Impact:
 class ImpactReport:
     failed: list[Impact]
     impacted: list[Impact]
-    roots: set[str]
     visual: dict = field(default_factory=dict)
 
     def keys(self, model: str) -> set[str]:
@@ -201,12 +200,11 @@ class Simulation:
         self.impacted: dict[str, Impact] = {}
 
     def run(self) -> ImpactReport:
-        unpowered = self.power_loss()
-        roots = self.physical_loss(unpowered)
+        self.physical_loss(self.power_loss())
         self.virtualization_loss()
         self.services_loss()
         self.contacts_to_notify()
-        report = ImpactReport(failed=self.failed_impacts(), impacted=list(self.impacted.values()), roots=roots)
+        report = ImpactReport(failed=self.failed_impacts(), impacted=list(self.impacted.values()))
         report.visual = self.visual(report)
         return report
 
@@ -257,7 +255,7 @@ class Simulation:
                     changed = True
         return dark
 
-    def physical_loss(self, down: set[str]) -> set[str]:
+    def physical_loss(self, down: set[str]) -> None:
         """Objects that could reach a root before the failure and cannot anymore."""
         physical = physical_graph(self.graph)
         roots = find_roots(physical, self.settings)
@@ -280,7 +278,6 @@ class Simulation:
                     end = self.graph.nodes[neighbor]
                     self.add(key, State.DEGRADED, f"{end['verbose_name']} {end['name']} at one end is down")
                     break
-        return roots
 
     def virtualization_loss(self) -> None:
         hosts: dict[str, list[str]] = defaultdict(list)
@@ -496,7 +493,7 @@ def _impact_from_data(data: dict) -> Impact:
 
 
 def spof_to_data(spof: SinglePointOfFailure) -> dict:
-    """JSON for a background job result; the drawing and the roots are left out, the page does not show them."""
+    """JSON for a background job result; the drawing is left out, the page does not show it."""
     return {
         "key": spof.key, "model": spof.model, "name": spof.name, "url": spof.url, "site": spof.site, "kind": spof.kind,
         "failed": [_impact_to_data(impact) for impact in spof.report.failed],
@@ -508,7 +505,6 @@ def spof_from_data(data: dict) -> SinglePointOfFailure:
     report = ImpactReport(
         failed=[_impact_from_data(impact) for impact in data["failed"]],
         impacted=[_impact_from_data(impact) for impact in data["impacted"]],
-        roots=set(),
     )
     return SinglePointOfFailure(data["key"], data["model"], data["name"], data["url"], data["site"], data["kind"], report)
 
