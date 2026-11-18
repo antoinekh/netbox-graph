@@ -315,7 +315,7 @@ def relation_name(relation: str) -> str:
 
 
 class Explorer:
-    """Built once per request: the NetBox graph and its dependency orientation."""
+    """The NetBox graph and its dependency orientation, kept per process by the graph cache."""
 
     def __init__(self, graph: nx.MultiDiGraph | None = None):
         if graph is None:
