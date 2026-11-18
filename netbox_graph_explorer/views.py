@@ -13,12 +13,11 @@ from netbox.views import generic
 from utilities.views import ViewTab, get_default_template, register_model_view
 
 from .cache import GRAPH
-from .forms import DependenciesForm, LimitsForm, PathForm, WhatIfForm
+from .forms import DependenciesForm, LimitsForm, PathForm, WhatIfForm, viewable_objects
 from .graph import node_key
 from .impact import DIRECTION_LABELS, NO_LIMITS, Asset, Connection, Direction, Explorer, ImpactedAsset, Limits, max_results_from
 from .jobs import SinglePointsOfFailureJob, latest_result, next_run, pending_run
 from .permissions import (
-    viewable_keys,
     visible_change_impact,
     visible_connection,
     visible_reach,
@@ -314,21 +313,14 @@ class ExplorerView(PermissionRequiredMixin, View):
             return self.explore(request, explorer)
 
     def explore(self, request, explorer: Explorer):
-        choices = explorer.choices()
-        offered = {key for _, items in choices for key, _ in items}
-        # Any object can be a source, from its Impact tab or the URL; the lists only offer the curated assets.
-        selected = [request.GET[name] for name in ("source", "destination") if request.GET.get(name, "") in explorer.dependencies]
-        allowed = viewable_keys(request.user, [*offered, *selected])
-        objects = [(group, [(key, label) for key, label in items if key in allowed]) for group, items in choices]
-        objects = [(group, items) for group, items in objects if items]
-        if extra := [(key, explorer.asset(key).name) for key in dict.fromkeys(selected) if key in allowed and key not in offered]:
-            objects.insert(0, ("Selected", extra))
+        keys = [request.GET.get(name, "") for name in ("source", "destination")]
+        selected = viewable_objects(keys, request.user, accept=lambda key: key in explorer.dependencies)
         mode = "path" if request.GET.get("mode") == "path" else "dependencies"
         data = request.GET if "source" in request.GET else None
         context = {"mode": mode}
 
         if mode == "path":
-            form = PathForm(data, objects=objects)
+            form = PathForm(data, selected=selected)
             if form.is_valid():
                 connection = explorer.paths_between(
                     explorer.resolve(form.cleaned_data["source"]),
@@ -344,7 +336,7 @@ class ExplorerView(PermissionRequiredMixin, View):
                     "graph_sections": [PanelSection("Paths", path_rows(connection))] if connection.paths else [],
                 })
         else:
-            form = DependenciesForm(data, objects=objects, types=explorer.types())
+            form = DependenciesForm(data, selected=selected, types=explorer.types())
             if form.is_valid():
                 direction = Direction(form.cleaned_data["direction"] or Direction.DOWNSTREAM)
                 reach = explorer.dependencies_of(explorer.resolve(form.cleaned_data["source"]), direction, form.limits())

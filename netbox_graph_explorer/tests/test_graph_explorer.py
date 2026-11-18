@@ -13,6 +13,7 @@ from django.urls import reverse
 from extras.choices import CustomFieldTypeChoices
 from extras.models import CustomField, Tag
 from ipam.models import VLAN, IPAddress, Prefix
+from netbox.search.backends import search_backend
 from tenancy.models import Contact, ContactAssignment, ContactRole
 from utilities.testing import TestCase as NetBoxTestCase
 from utilities.testing.utils import create_test_device
@@ -249,11 +250,14 @@ class WhatIfTest(RedundantTopology, TestCase):
         with self.assertRaisesMessage(ValueError, "has no cable"):
             simulate_failure([make_interface(self.leaf, "spare")])
 
-    def test_search_finds_every_failable_type(self):
+    def test_search_offers_the_objects_that_can_fail(self):
         self.add_permissions("dcim.view_device", "dcim.view_site")
-        url = reverse("plugins-api:netbox_graph_explorer-api:failable")
+        url = reverse("plugins-api:netbox_graph_explorer-api:objects")
+        # NetBox fills its search index when a transaction commits, which a test transaction never does.
+        search_backend.cache([self.core1.site])
+        search_backend.cache([self.core1])
 
-        results = self.client.get(url, {"q": "1"}).json()["results"]
+        results = self.client.get(url, {"q": "1", "failable": "true"}).json()["results"]
 
         self.assertIn({"id": f"dcim.site:{self.core1.site.pk}", "display": "Site 1 (site)"}, [{"id": r["id"], "display": r["display"]} for r in results])
         self.assertIn(f"dcim.device:{self.core1.pk}", [r["id"] for r in results])
@@ -569,6 +573,17 @@ class ReferencesTest(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual([item.asset.name for item in response.context["reach"].items], ["198.51.100.0/24"])
+
+    def test_search_offers_any_object_of_the_graph(self):
+        self.add_permissions("ipam.view_prefix", "dcim.view_device")
+        url = reverse("plugins-api:netbox_graph_explorer-api:objects")
+        search_backend.cache([self.prefix])
+
+        explorer = self.client.get(url, {"q": "198.51.100"}).json()["results"]
+        what_if = self.client.get(url, {"q": "198.51.100", "failable": "true"}).json()["results"]
+
+        self.assertEqual([r["id"] for r in explorer], [f"ipam.prefix:{self.prefix.pk}"])
+        self.assertEqual(what_if, [])
 
     def test_api_rejects_an_unknown_layer(self):
         self.add_permissions("dcim.view_device")

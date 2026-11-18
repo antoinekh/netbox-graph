@@ -376,18 +376,6 @@ class Explorer:
     def contains(self, obj: models.Model) -> bool:
         return node_key(obj) in self.dependencies
 
-    def choices(self) -> list[tuple[str, list[tuple[str, str]]]]:
-        """Every explorable asset, grouped by model, for a select field."""
-        by_model: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        for key, data in self.dependencies.nodes(data=True):
-            if data["model"] in EXPLORABLE_MODELS:
-                by_model[data["model"]].append((key, self.asset(key).name))
-        return [
-            (group_title(model), sorted(by_model[model], key=lambda choice: choice[1]))
-            for model in EXPLORABLE_MODELS
-            if by_model.get(model)
-        ]
-
     def parent(self, key: str) -> str | None:
         """The object that a component, a module, a port mapping or a component template is part of."""
         model = apps.get_model(self.graph.nodes[key]["model"])

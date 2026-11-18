@@ -2,20 +2,20 @@ from dataclasses import asdict
 
 from dcim.models import Device
 from django.apps import apps
-from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from netbox.api.authentication import IsAuthenticatedOrLoginNotRequired
+from netbox.search.backends import search_backend
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from ..cache import GRAPH
-from ..forms import failable_label
+from ..forms import object_label
 from ..graph import node_key
 from ..impact import ChangeImpact, Connection, Direction, Limits, Reach, max_results_from, resolve_layers, resolve_types
 from ..permissions import visible_change_impact, visible_connection, visible_reach, visible_report
-from ..simulation import FAILABLE_MODELS, PORT_MODELS, ImpactReport, simulate_failure
+from ..simulation import FAILABLE_MODELS, ImpactReport, simulate_failure
 
 
 def impact_as_dict(impact: ChangeImpact) -> dict:
@@ -166,43 +166,29 @@ class PathView(APIView):
         return Response(connection_as_dict(visible_connection(connection, request.user)))
 
 
-# The fields a person types to find an object; a NetBox filterset searches more, but takes 30 ms to build per type.
-SEARCH_FIELDS = {"circuits.circuit": ("cid",), "dcim.cable": ("label",), "ipam.vlan": ("name",)}
+class ObjectSearchView(APIView):
+    """Objects of the graph that match a name, for the search fields of the explorer and the What if page.
 
-
-def search_lookup(label: str, query: str) -> Q:
-    lookup = Q()
-    for name in SEARCH_FIELDS.get(label, ("name",)):
-        lookup |= Q(**{f"{name}__icontains": query})
-    if label in PORT_MODELS:
-        lookup |= Q(device__name__icontains=query)
-    if query.isdigit() and label in ("dcim.cable", "ipam.vlan"):
-        lookup |= Q(pk=int(query)) if label == "dcim.cable" else Q(vid=int(query))
-    return lookup
-
-
-class FailableObjectsView(APIView):
-    """The objects a What if can fail, of every type at once, for the search field of the What if page: `?q=scranton`.
-
-    The answer has the shape of a NetBox list, so the NetBox select widget reads it.
+    `?q=erp` returns the objects in the graph; `?q=scranton&failable=true` the objects that can fail. The NetBox search
+    index answers for every type in one query, custom objects included. The answer has the shape of a NetBox list, so
+    the NetBox select widget reads it.
     """
 
     permission_classes = (IsAuthenticatedOrLoginNotRequired,)
 
     def get(self, request) -> Response:
         query = request.query_params.get("q", "").strip()
+        failable = request.query_params.get("failable") == "true"
         limit = min(int(request.query_params.get("limit") or 50), 200)
-        # With a search, each type gets a share, so a site is not hidden behind fifty matching interfaces.
-        per_type = max(5, limit // len(FAILABLE_MODELS)) if query else limit
-        results = []
-        for label in FAILABLE_MODELS:
-            queryset = apps.get_model(label).objects.restrict(request.user, "view")
-            if label in PORT_MODELS:
-                queryset = queryset.select_related("device")
-            if query:
-                queryset = queryset.filter(search_lookup(label, query))
-            for obj in queryset[: min(per_type, limit - len(results))]:
-                results.append({"id": node_key(obj), "display": failable_label(obj), "url": obj.get_absolute_url()})
-            if len(results) >= limit:
-                break
-        return Response({"count": len(results), "next": None, "previous": None, "results": results})
+        results: dict[str, dict] = {}
+        if query:
+            hits = search_backend.search(query, user=request.user)
+            with GRAPH.explorer() as explorer:
+                for hit in hits:
+                    key = node_key(hit.object)
+                    usable = key.partition(":")[0] in FAILABLE_MODELS if failable else key in explorer.dependencies
+                    if usable:
+                        results.setdefault(key, {"id": key, "display": object_label(hit.object), "url": hit.object.get_absolute_url()})
+                    if len(results) >= limit:
+                        break
+        return Response({"count": len(results), "next": None, "previous": None, "results": list(results.values())})

@@ -1,10 +1,11 @@
 from collections import defaultdict
+from collections.abc import Callable
 
 from django import forms
 from django.apps import apps
 from django.db import models
 from django.urls import reverse
-from utilities.forms.widgets import APISelectMultiple
+from utilities.forms.widgets import APISelect, APISelectMultiple
 
 from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, SEARCH_LAYERS, Limits, group_title, max_results_from
 from .simulation import FAILABLE_MODELS, PORT_MODELS, get_settings
@@ -46,47 +47,71 @@ class LimitsForm(forms.Form):
         )
 
 
-class DependenciesForm(LimitsForm):
-    source = forms.ChoiceField()
-    direction = forms.ChoiceField(required=False, choices=[(direction.value, label) for direction, label in DIRECTION_LABELS.items()])
-    field_order = ("source", "target_types", "direction", "layers", "max_depth", "max_results")
-
-    def __init__(self, *args, objects: list, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["source"].choices = [("", "---------"), *objects]
-
-
-class PathForm(forms.Form):
-    source = forms.ChoiceField()
-    destination = forms.ChoiceField()
-    max_depth = forms.IntegerField(required=False, min_value=1, max_value=30, initial=10)
-    max_paths = forms.IntegerField(required=False, min_value=1, max_value=100, initial=10)
-    paths = forms.ChoiceField(required=False, choices=(("shortest", "Shortest paths only"), ("all", "Every path within the max depth")))
-
-    def __init__(self, *args, objects: list, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["source"].choices = [("", "---------"), *objects]
-        self.fields["destination"].choices = [("", "---------"), *objects]
-
-
-def failable_label(obj: models.Model) -> str:
+def object_label(obj: models.Model) -> str:
     """`dmi01-akron-rtr01 Gi0/0/0 (interface)`: a port reads better with its device, and the type tells apart same names."""
     name = f"{obj.device} {obj}" if obj._meta.label_lower in PORT_MODELS else str(obj)
     return f"{name} ({obj._meta.verbose_name})"
 
 
-def viewable_failable(keys: list[str], user) -> dict[str, models.Model]:
-    """The objects behind `app_label.model:pk` keys that can fail and that the user may view, by key."""
+def viewable_objects(keys: list[str], user, accept: Callable[[str], bool]) -> dict[str, models.Model]:
+    """The objects behind accepted `app_label.model:pk` keys that the user may view, by key."""
     pks_by_label: dict[str, list[str]] = defaultdict(list)
     for key in keys:
         label, _, pk = key.partition(":")
-        if label in FAILABLE_MODELS and pk.isdigit():
+        if pk.isdigit() and accept(key):
             pks_by_label[label].append(pk)
-    return {
-        f"{label}:{obj.pk}": obj
-        for label, pks in pks_by_label.items()
-        for obj in apps.get_model(label).objects.restrict(user, "view").filter(pk__in=pks)
-    }
+    found: dict[str, models.Model] = {}
+    for label, pks in pks_by_label.items():
+        try:
+            model = apps.get_model(label)
+        except (LookupError, ValueError):
+            continue
+        found |= {f"{label}:{obj.pk}": obj for obj in model.objects.restrict(user, "view").filter(pk__in=pks)}
+    return found
+
+
+def object_search(multiple: bool = False, failable: bool = False) -> forms.Widget:
+    """A NetBox select that searches every object of the graph, custom objects included, as the user types."""
+    widget = (APISelectMultiple if multiple else APISelect)(api_url=reverse("plugins-api:netbox_graph_explorer-api:objects"))
+    if failable:
+        widget.add_query_param("failable", "true")
+    widget.attrs["placeholder"] = "Type a name to search"
+    return widget
+
+
+class ObjectChoicesMixin:
+    """The search fields hold `app_label.model:pk` keys; a submitted key must be a choice to be valid and shown again."""
+
+    object_fields: tuple[str, ...] = ()
+
+    def set_object_choices(self, selected: dict[str, models.Model]) -> None:
+        for name in self.object_fields:
+            self.fields[name].widget = object_search()
+            self.fields[name].choices = [("", "---------"), *((key, object_label(obj)) for key, obj in selected.items())]
+
+
+class DependenciesForm(ObjectChoicesMixin, LimitsForm):
+    source = forms.ChoiceField()
+    direction = forms.ChoiceField(required=False, choices=[(direction.value, label) for direction, label in DIRECTION_LABELS.items()])
+    field_order = ("source", "target_types", "direction", "layers", "max_depth", "max_results")
+    object_fields = ("source",)
+
+    def __init__(self, *args, selected: dict[str, models.Model], **kwargs):
+        super().__init__(*args, **kwargs)
+        self.set_object_choices(selected)
+
+
+class PathForm(ObjectChoicesMixin, forms.Form):
+    source = forms.ChoiceField()
+    destination = forms.ChoiceField()
+    max_depth = forms.IntegerField(required=False, min_value=1, max_value=30, initial=10)
+    max_paths = forms.IntegerField(required=False, min_value=1, max_value=100, initial=10)
+    paths = forms.ChoiceField(required=False, choices=(("shortest", "Shortest paths only"), ("all", "Every path within the max depth")))
+    object_fields = ("source", "destination")
+
+    def __init__(self, *args, selected: dict[str, models.Model], **kwargs):
+        super().__init__(*args, **kwargs)
+        self.set_object_choices(selected)
 
 
 class WhatIfForm(forms.Form):
@@ -97,10 +122,11 @@ class WhatIfForm(forms.Form):
     def __init__(self, *args, user, **kwargs):
         super().__init__(*args, **kwargs)
         self.user = user
-        self.fields["objects"].widget = APISelectMultiple(api_url=reverse("plugins-api:netbox_graph_explorer-api:failable"))
+        self.fields["objects"].widget = object_search(multiple=True, failable=True)
         # The selected objects must be choices, so the form shows them again after the simulation.
-        selected = viewable_failable(self.data.getlist("objects") if self.is_bound else [], user)
-        self.fields["objects"].choices = [(key, failable_label(obj)) for key, obj in selected.items()]
+        keys = self.data.getlist("objects") if self.is_bound else []
+        selected = viewable_objects(keys, user, accept=lambda key: key.partition(":")[0] in FAILABLE_MODELS)
+        self.fields["objects"].choices = [(key, object_label(obj)) for key, obj in selected.items()]
         self.selected = selected
 
     def clean_objects(self) -> list[models.Model]:
