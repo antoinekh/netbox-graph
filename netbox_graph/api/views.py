@@ -79,6 +79,14 @@ def limits_from(params) -> Limits:
         raise ValidationError(str(error)) from error
 
 
+def int_param(params, name: str, default: int) -> int:
+    """An integer query parameter; absent or empty means the default, anything else that is not a number is a 400."""
+    try:
+        return int(params.get(name) or default)
+    except ValueError as error:
+        raise ValidationError(f"{name} must be an integer") from error
+
+
 def viewable_object(user, key: str):
     """The object behind `app_label.model:pk`, or a 404 when it does not exist or the user may not view it."""
     try:
@@ -159,8 +167,8 @@ class PathView(APIView):
             connection = explorer.paths_between(
                 a,
                 b,
-                max_hops=int(params.get("max_hops", 10)),
-                max_paths=int(params.get("max_paths", 10)),
+                max_hops=int_param(params, "max_hops", 10),
+                max_paths=int_param(params, "max_paths", 10),
                 shortest_only=params.get("shortest", "true").lower() != "false",
             )
         return Response(connection_as_dict(visible_connection(connection, request.user)))
@@ -179,7 +187,7 @@ class ObjectSearchView(APIView):
     def get(self, request) -> Response:
         query = request.query_params.get("q", "").strip()
         failable = request.query_params.get("failable") == "true"
-        limit = min(int(request.query_params.get("limit") or 50), 200)
+        limit = min(int_param(request.query_params, "limit", 50), 200)
         results: dict[str, dict] = {}
         if query:
             hits = search_backend.search(query, user=request.user)

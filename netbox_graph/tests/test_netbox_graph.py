@@ -471,6 +471,21 @@ class DependenciesApiTest(TestCase):
 
         self.assertIn(f"ipam.ipaddress:{self.address.pk}", {node["id"] for node in visual["nodes"]})
 
+    def test_path_rejects_a_bad_number(self):
+        self.add_permissions("dcim.view_device")
+        url = reverse("plugins-api:netbox_graph-api:path")
+
+        response = self.client.get(url, {"a": f"dcim.device:{self.core.pk}", "b": f"dcim.device:{self.access.pk}", "max_hops": "ten"})
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_search_rejects_a_bad_limit(self):
+        self.add_permissions("dcim.view_device")
+
+        response = self.client.get(reverse("plugins-api:netbox_graph-api:objects"), {"q": "core", "limit": "all"})
+
+        self.assertEqual(response.status_code, 400)
+
 
 class ImpactTabTest(RedundantTopology, TestCase):
     def test_type_filter_keeps_the_path_objects_in_the_graph(self):
