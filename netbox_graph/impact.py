@@ -144,14 +144,7 @@ def _orient_cabling(graph: nx.MultiDiGraph, dependencies: nx.DiGraph) -> None:
     roots = find_roots(physical, get_settings())
     oriented: set[str] = set()
     for root in roots:
-        distance = {root: 0}
-        queue = [root]
-        while queue:
-            node = queue.pop(0)
-            for neighbor in physical.neighbors(node):
-                if neighbor not in distance and neighbor not in roots:
-                    distance[neighbor] = distance[node] + 1
-                    queue.append(neighbor)
+        distance = nx.single_source_shortest_path_length(nx.restricted_view(physical, roots - {root}, []), root)
         for u, v, data in physical.edges(data=True):
             for near, far in ((u, v), (v, u)):
                 if near in distance and far in distance and distance[far] == distance[near] + 1:
