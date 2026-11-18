@@ -56,6 +56,13 @@ class Command(BaseCommand):
         parser.add_argument("--site", help="with --spof, keep only this site")
 
     def handle(self, *args, **options) -> None:
+        # The analyses raise ValueError for an object they cannot use, such as a port without a cable.
+        try:
+            self.answer(options)
+        except ValueError as error:
+            raise CommandError(str(error)) from error
+
+    def answer(self, options: dict) -> None:
         objects = [self.resolve(name) for name in options["objects"]]
         if options["spof"]:
             self.print_spofs(options["site"])
@@ -69,15 +76,12 @@ class Command(BaseCommand):
             if options["relations"]:
                 self.print_relations(objects[0])
             else:
-                try:
-                    limits = Limits(
-                        options["hops"],
-                        max_results_from(options["max_results"]),
-                        resolve_types((options["types"] or "").split(",")),
-                        resolve_layers((options["layers"] or "").split(",")),
-                    )
-                except ValueError as error:
-                    raise CommandError(str(error)) from error
+                limits = Limits(
+                    options["hops"],
+                    max_results_from(options["max_results"]),
+                    resolve_types((options["types"] or "").split(",")),
+                    resolve_layers((options["layers"] or "").split(",")),
+                )
                 self.print_change_impact(Explorer().change_impact(objects[0], limits))
         else:
             raise CommandError("give one object (change impact), objects with --failure, two with --path, or --spof")

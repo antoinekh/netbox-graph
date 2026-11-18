@@ -1,4 +1,5 @@
 import uuid
+from io import StringIO
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -8,6 +9,7 @@ from dcim.models import Cable, Device, DeviceRole, Interface, PowerFeed, PowerPa
 from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
+from django.core.management import CommandError, call_command
 from django.test import override_settings
 from django.urls import reverse
 from extras.choices import CustomFieldTypeChoices
@@ -485,6 +487,14 @@ class DependenciesApiTest(TestCase):
         response = self.client.get(reverse("plugins-api:netbox_graph-api:objects"), {"q": "core", "limit": "all"})
 
         self.assertEqual(response.status_code, 400)
+
+
+class CommandTest(TestCase):
+    def test_a_failure_that_cannot_happen_is_a_command_error(self):
+        interface = make_interface(make_device("router", "router"), "eth0")
+
+        with self.assertRaisesMessage(CommandError, "has no cable"):
+            call_command("netbox_graph", f"dcim.interface:{interface.pk}", "--failure", stdout=StringIO())
 
 
 class ImpactTabTest(RedundantTopology, TestCase):
