@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from django.apps import apps
 
-from .impact import Asset, ChangeImpact, Connection, Reach
+from .impact import Asset, ChangeImpact, Connection, ImpactedAsset, PathStep, Reach
 from .relations import Relation
 from .simulation import ImpactReport, SinglePointOfFailure
 
@@ -53,31 +53,41 @@ def visible_spofs(spofs: list[SinglePointOfFailure], user) -> list[SinglePointOf
     return [replace(spof, report=visible_report(spof.report, user)) for spof in spofs if spof.key in allowed]
 
 
+HIDDEN = Asset(key="", model="", verbose_name="object", name="hidden object", url="", site="")
+
+
+def _visible_path(path: tuple[PathStep, ...], allowed: set[str]) -> tuple[PathStep, ...]:
+    """A path keeps its length, but a step the user may not view is shown as a hidden object."""
+    return tuple(step if step.asset.key in allowed else replace(step, asset=HIDDEN) for step in path)
+
+
+def _visible_items(items: list[ImpactedAsset], allowed: set[str]) -> list[ImpactedAsset]:
+    return [replace(item, path=_visible_path(item.path, allowed)) for item in items if item.asset.key in allowed]
+
+
 def visible_change_impact(impact: ChangeImpact, user) -> ChangeImpact:
     items = [*impact.dependents, *impact.dependencies]
     # The objects on the paths count too: a type filter keeps them in the graph, not in the results.
     allowed = viewable_keys(user, [impact.source.key, *(key for i in items for key in i.keys), *(c.key for c, _ in impact.contacts)])
     return replace(
         impact,
-        dependents=[i for i in impact.dependents if i.asset.key in allowed],
-        dependencies=[i for i in impact.dependencies if i.asset.key in allowed],
+        dependents=_visible_items(impact.dependents, allowed),
+        dependencies=_visible_items(impact.dependencies, allowed),
         contacts=[(c, reason) for c, reason in impact.contacts if c.key in allowed],
         visual=_visible_visual(impact.visual, allowed),
     )
 
 
 def visible_connection(connection: Connection, user) -> Connection:
-    """A path keeps its length, but a step the user may not view is shown as a hidden object."""
     allowed = viewable_keys(user, [step.asset.key for path in connection.paths for step in path])
-    hidden = Asset(key="", model="", verbose_name="object", name="hidden object", url="", site="")
-    paths = tuple(tuple(step if step.asset.key in allowed else replace(step, asset=hidden) for step in path) for path in connection.paths)
+    paths = tuple(_visible_path(path, allowed) for path in connection.paths)
     start = {connection.start.key} if connection.start else set()
     return replace(connection, paths=paths, visual=_visible_visual(connection.visual, allowed | start))
 
 
 def visible_reach(reach: Reach, user) -> Reach:
     allowed = viewable_keys(user, [reach.source.key, *(key for item in reach.items for key in item.keys)])
-    return replace(reach, items=[i for i in reach.items if i.asset.key in allowed], visual=_visible_visual(reach.visual, allowed))
+    return replace(reach, items=_visible_items(reach.items, allowed), visual=_visible_visual(reach.visual, allowed))
 
 
 def _visible_visual(visual: dict, allowed: set[str]) -> dict:

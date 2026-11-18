@@ -448,6 +448,24 @@ class DependenciesApiTest(TestCase):
 
         self.assertEqual(response.json()["results"], [])
 
+    def test_hides_the_path_steps_the_user_may_not_view(self):
+        self.add_permissions("dcim.view_device", "ipam.view_ipaddress")
+        url = reverse("plugins-api:netbox_graph-api:dependencies")
+
+        response = self.client.get(url, {"source": f"dcim.device:{self.core.pk}", "types": "ipam.ipaddress"})
+
+        path = response.json()["results"][0]["path"]
+        self.assertEqual([step["asset"]["name"] for step in path], ["access", "hidden object", "192.0.2.10/24"])
+
+    def test_change_impact_hides_the_path_steps_the_user_may_not_view(self):
+        self.add_permissions("dcim.view_device", "ipam.view_ipaddress")
+        url = reverse("plugins-api:netbox_graph-api:device_impact", kwargs={"pk": self.core.pk})
+
+        response = self.client.get(url, {"types": "ipam.ipaddress"})
+
+        path = response.json()["impacted"][0]["path"]
+        self.assertEqual([step["asset"]["name"] for step in path], ["access", "hidden object", "192.0.2.10/24"])
+
 
 class ImpactTabTest(RedundantTopology, TestCase):
     def test_type_filter_keeps_the_path_objects_in_the_graph(self):
