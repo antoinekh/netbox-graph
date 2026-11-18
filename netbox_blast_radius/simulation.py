@@ -48,6 +48,7 @@ class Settings:
     root_circuit_types: tuple[str, ...]
     role_tiers: tuple[str, ...]
     reference_excluded_models: frozenset[str]
+    default_max_results: int | None
 
 
 def get_settings() -> Settings:
@@ -57,6 +58,7 @@ def get_settings() -> Settings:
         root_circuit_types=tuple(get_plugin_config(PLUGIN_NAME, "root_circuit_types")),
         role_tiers=tuple(get_plugin_config(PLUGIN_NAME, "role_tiers")),
         reference_excluded_models=frozenset(get_plugin_config(PLUGIN_NAME, "reference_excluded_models")),
+        default_max_results=get_plugin_config(PLUGIN_NAME, "default_max_results") or None,
     )
 
 

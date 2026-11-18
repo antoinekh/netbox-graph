@@ -9,7 +9,7 @@ from virtualization.models import Cluster, VirtualMachine
 from vpn.models import L2VPN, Tunnel
 
 from ...graph import build_graph
-from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset, Limits, group_title, resolve_layers, resolve_types
+from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset, Limits, group_title, max_results_from, resolve_layers, resolve_types
 from ...relations import EdgeClass, discover_relations
 from ...simulation import ImpactReport, simulate_failure, single_points_of_failure
 
@@ -35,7 +35,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser) -> None:
         parser.add_argument("objects", nargs="*", help="device names, type:name (site:DM-Scranton) or app_label.model:pk (dcim.site:3)")
         parser.add_argument("--max-depth", "--hops", dest="hops", type=int, help="stop after this many hops (default: no limit)")
-        parser.add_argument("--max-results", type=int, help="keep only the closest results (default: no limit)")
+        parser.add_argument("--max-results", type=int, help="keep only the closest results (default: the default_max_results setting, 200; 0: no limit)")
         parser.add_argument("--types", help="keep only these types, comma-separated: tunnel,ipaddress or vpn.tunnel")
         parser.add_argument("--layers", help="follow only these layers, comma-separated: physical,power,virtualization,services,references")
         parser.add_argument("--failure", action="store_true", help="simulate the failure of the objects (redundancy-aware)")
@@ -62,7 +62,7 @@ class Command(BaseCommand):
                 try:
                     limits = Limits(
                         options["hops"],
-                        options["max_results"],
+                        max_results_from(options["max_results"]),
                         resolve_types((options["types"] or "").split(",")),
                         resolve_layers((options["layers"] or "").split(",")),
                     )

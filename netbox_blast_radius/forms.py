@@ -6,7 +6,8 @@ from django import forms
 from django.apps import apps
 from utilities.forms.fields import DynamicModelMultipleChoiceField
 
-from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, SEARCH_LAYERS, Limits, group_title
+from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, SEARCH_LAYERS, Limits, group_title, max_results_from
+from .simulation import get_settings
 
 # Form field that selects each model, used to link a single point of failure to its simulation.
 WHAT_IF_FIELDS = {
@@ -34,16 +35,21 @@ class LimitsForm(forms.Form):
     target_types = forms.MultipleChoiceField(required=False, label="Target types")
     layers = forms.MultipleChoiceField(required=False, choices=[(layer.value, layer.value.title()) for layer in SEARCH_LAYERS])
     max_depth = forms.IntegerField(required=False, min_value=1)
-    max_results = forms.IntegerField(required=False, min_value=1)
+    max_results = forms.IntegerField(required=False, min_value=0)
 
     def __init__(self, *args, types: list[str], **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["target_types"].choices = type_choices(types)
+        default = get_settings().default_max_results
+        self.fields["max_results"].widget.attrs.update(
+            placeholder=str(default) if default else "no limit",
+            title="0 means no limit",
+        )
 
     def limits(self) -> Limits:
         return Limits(
             max_depth=self.cleaned_data["max_depth"],
-            max_results=self.cleaned_data["max_results"],
+            max_results=max_results_from(self.cleaned_data["max_results"]),
             target_models=frozenset(self.cleaned_data["target_types"]),
             layers=frozenset(self.cleaned_data["layers"]),
         )

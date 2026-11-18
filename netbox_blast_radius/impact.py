@@ -80,6 +80,13 @@ def resolve_layers(names) -> frozenset[str]:
     return layers
 
 
+def max_results_from(value: int | None) -> int | None:
+    """The max results a user asked for: none given means the configured default, 0 means no limit."""
+    if value is None:
+        return get_settings().default_max_results
+    return value or None
+
+
 def model_order(model: str) -> tuple[int, int, str]:
     """The curated assets first, in their usual order, then every other type by name."""
     if model in EXPLORABLE_MODELS:

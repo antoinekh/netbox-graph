@@ -3,7 +3,9 @@ from unittest import skipUnless
 from core.models import ObjectType
 from dcim.models import Cable, Device, DeviceRole, Interface, PowerFeed, PowerPanel, PowerPort, Site
 from django.apps import apps
+from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
+from django.test import override_settings
 from django.urls import reverse
 from extras.choices import CustomFieldTypeChoices
 from extras.models import CustomField, Tag
@@ -314,6 +316,20 @@ class DependenciesApiTest(TestCase):
         result = response.json()["results"]
         self.assertEqual([item["name"] for item in result], ["192.0.2.10/24"])
         self.assertEqual([step["asset"]["name"] for step in result[0]["path"]], ["access", "access vlan10", "192.0.2.10/24"])
+
+    def test_default_max_results_applies_and_zero_lifts_it(self):
+        self.add_permissions("dcim.view_device", "dcim.view_interface", "ipam.view_ipaddress")
+        url = reverse("plugins-api:netbox_blast_radius-api:dependencies")
+        source = f"dcim.device:{self.core.pk}"
+        config = {**settings.PLUGINS_CONFIG["netbox_blast_radius"], "default_max_results": 1}
+
+        with override_settings(PLUGINS_CONFIG={**settings.PLUGINS_CONFIG, "netbox_blast_radius": config}):
+            limited = self.client.get(url, {"source": source}).json()
+            everything = self.client.get(url, {"source": source, "max_results": 0}).json()
+
+        self.assertEqual((limited["count"], limited["truncated"]), (1, True))
+        self.assertGreater(everything["count"], 1)
+        self.assertFalse(everything["truncated"])
 
     def test_hides_objects_the_user_may_not_view(self):
         self.add_permissions("dcim.view_device")

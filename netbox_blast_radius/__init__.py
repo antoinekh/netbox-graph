@@ -20,6 +20,8 @@ class BlastRadiusConfig(PluginConfig):
         "role_tiers": ["core-switch", "router", "distribution-switch", "tor-switch", "access-switch"],
         # Models left out of the references layer: a journal entry or a picture is about an object, not a dependent of it.
         "reference_excluded_models": ["extras.journalentry", "extras.imageattachment"],
+        # Results kept when a page, the API or the command gives no max results; 0 there means no limit.
+        "default_max_results": 200,
     }
 
 

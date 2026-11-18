@@ -20,7 +20,7 @@
           </div>
           <div class="col-6 col-lg-2">
             <label class="form-label" for="{{ limits_form.max_results.id_for_label }}">Max results</label>
-            <input type="number" min="1" name="max_results" id="{{ limits_form.max_results.id_for_label }}" class="form-control" placeholder="no limit" value="{{ limits_form.max_results.value|default_if_none:'' }}">
+            <input type="number" min="0" name="max_results" id="{{ limits_form.max_results.id_for_label }}" class="form-control" placeholder="{{ limits_form.max_results.field.widget.attrs.placeholder }}" title="0 means no limit" value="{{ limits_form.max_results.value|default_if_none:'' }}">
           </div>
           <div class="col-12 col-lg-3 text-end">
             <a href="?" class="btn btn-outline-secondary">Reset</a>

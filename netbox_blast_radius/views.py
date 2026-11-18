@@ -12,7 +12,7 @@ from utilities.views import ViewTab, get_default_template, register_model_view
 
 from .forms import WHAT_IF_FIELDS, DependenciesForm, LimitsForm, PathForm, WhatIfForm
 from .graph import node_key
-from .impact import DIRECTION_LABELS, NO_LIMITS, Asset, Connection, Direction, Explorer, ImpactedAsset, Limits
+from .impact import DIRECTION_LABELS, NO_LIMITS, Asset, Connection, Direction, Explorer, ImpactedAsset, Limits, max_results_from
 from .permissions import (
     viewable_keys,
     visible_change_impact,
@@ -141,8 +141,9 @@ class ImpactView(generic.ObjectView):
 
     def get_extra_context(self, request, instance):
         explorer = Explorer()
-        form = LimitsForm(request.GET or None, types=explorer.types())
-        limits = form.limits() if form.is_valid() else NO_LIMITS
+        # Always bound, so a first visit without parameters gets the default max results too.
+        form = LimitsForm(request.GET, types=explorer.types())
+        limits = form.limits() if form.is_valid() else Limits(max_results=max_results_from(None))
         context = {"base_template": get_default_template(instance), "limits_form": form}
         if explorer.contains(instance):
             context.update(change_impact_context(explorer, instance, request.user, limits))
