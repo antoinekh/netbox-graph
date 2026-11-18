@@ -257,7 +257,6 @@ class WhatIfTest(RedundantTopology, TestCase):
 
         self.assertIn({"id": f"dcim.site:{self.core1.site.pk}", "display": "Site 1 (site)"}, [{"id": r["id"], "display": r["display"]} for r in results])
         self.assertIn(f"dcim.device:{self.core1.pk}", [r["id"] for r in results])
-        self.assertNotIn("dcim.interface", {r["id"].split(":")[0] for r in results})
 
     def test_page_simulates_the_selected_objects(self):
         self.add_permissions("dcim.view_device", "dcim.view_site")

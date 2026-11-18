@@ -2,10 +2,10 @@ from dataclasses import asdict
 
 from dcim.models import Device
 from django.apps import apps
+from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from netbox.api.authentication import IsAuthenticatedOrLoginNotRequired
-from netbox.registry import registry
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -15,7 +15,7 @@ from ..forms import failable_label
 from ..graph import node_key
 from ..impact import ChangeImpact, Connection, Direction, Limits, Reach, max_results_from, resolve_layers, resolve_types
 from ..permissions import visible_change_impact, visible_connection, visible_reach, visible_report
-from ..simulation import FAILABLE_MODELS, ImpactReport, simulate_failure
+from ..simulation import FAILABLE_MODELS, PORT_MODELS, ImpactReport, simulate_failure
 
 
 def impact_as_dict(impact: ChangeImpact) -> dict:
@@ -166,6 +166,21 @@ class PathView(APIView):
         return Response(connection_as_dict(visible_connection(connection, request.user)))
 
 
+# The fields a person types to find an object; a NetBox filterset searches more, but takes 30 ms to build per type.
+SEARCH_FIELDS = {"circuits.circuit": ("cid",), "dcim.cable": ("label",), "ipam.vlan": ("name",)}
+
+
+def search_lookup(label: str, query: str) -> Q:
+    lookup = Q()
+    for name in SEARCH_FIELDS.get(label, ("name",)):
+        lookup |= Q(**{f"{name}__icontains": query})
+    if label in PORT_MODELS:
+        lookup |= Q(device__name__icontains=query)
+    if query.isdigit() and label in ("dcim.cable", "ipam.vlan"):
+        lookup |= Q(pk=int(query)) if label == "dcim.cable" else Q(vid=int(query))
+    return lookup
+
+
 class FailableObjectsView(APIView):
     """The objects a What if can fail, of every type at once, for the search field of the What if page: `?q=scranton`.
 
@@ -182,8 +197,10 @@ class FailableObjectsView(APIView):
         results = []
         for label in FAILABLE_MODELS:
             queryset = apps.get_model(label).objects.restrict(request.user, "view")
-            if query and (filterset := registry["filtersets"].get(label)):
-                queryset = filterset({"q": query}, queryset=queryset).qs
+            if label in PORT_MODELS:
+                queryset = queryset.select_related("device")
+            if query:
+                queryset = queryset.filter(search_lookup(label, query))
             for obj in queryset[: min(per_type, limit - len(results))]:
                 results.append({"id": node_key(obj), "display": failable_label(obj), "url": obj.get_absolute_url()})
             if len(results) >= limit:
