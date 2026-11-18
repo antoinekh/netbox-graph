@@ -393,7 +393,14 @@ def impacted_subgraph(graph: nx.MultiDiGraph, report: ImpactReport) -> dict:
             edges.add((a, b, data["layer"]))
     return {
         "nodes": [
-            {"id": key, "label": graph.nodes[key]["name"], "model": graph.nodes[key]["model"], "state": state, "url": graph.nodes[key]["url"]}
+            {
+                "id": key,
+                "label": graph.nodes[key]["name"],
+                "type": graph.nodes[key]["verbose_name"],
+                "model": graph.nodes[key]["model"],
+                "state": state,
+                "url": graph.nodes[key]["url"],
+            }
             for key, state in nodes.items()
         ],
         "edges": [{"source": a, "target": b, "layer": layer} for a, b, layer in sorted(edges)],

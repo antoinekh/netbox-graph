@@ -9,7 +9,7 @@
       {% endfor %}
     </div>
   </div>
-  {% include 'netbox_blast_radius/inc/graph.html' with visual=impact.visual graph_title="Dependency graph" layout="tree" legend=impact_legend %}
+  {% include 'netbox_blast_radius/inc/graph.html' with visual=impact.visual graph_title="Dependency graph" layout="tree" legend=impact_legend panel=graph_sections %}
   {% include 'netbox_blast_radius/inc/asset_table.html' with title="Impacted by a change" count=impact.dependents|length groups=dependent_groups truncated=impact.dependents_truncated %}
   {% include 'netbox_blast_radius/inc/asset_table.html' with title="Depends on" count=impact.dependencies|length groups=dependency_groups truncated=impact.dependencies_truncated %}
   <div class="card">

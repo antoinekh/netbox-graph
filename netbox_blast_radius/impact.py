@@ -507,7 +507,14 @@ class Explorer:
                 edges.setdefault((u, v), data)
         return {
             "nodes": [
-                {"id": key, "label": self.asset(key).name, "model": self.graph.nodes[key]["model"], "state": states[key], "url": self.graph.nodes[key]["url"]}
+                {
+                    "id": key,
+                    "label": self.asset(key).name,
+                    "type": self.graph.nodes[key]["verbose_name"],
+                    "model": self.graph.nodes[key]["model"],
+                    "state": states[key],
+                    "url": self.graph.nodes[key]["url"],
+                }
                 for key in sorted(keys)
             ],
             "edges": [

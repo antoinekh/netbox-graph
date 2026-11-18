@@ -35,7 +35,7 @@
         {% endfor %}
       </div>
     </div>
-    {% include 'netbox_blast_radius/inc/graph.html' with visual=reach.visual graph_title="Dependency graph" layout="tree" legend=dependencies_legend %}
+    {% include 'netbox_blast_radius/inc/graph.html' with visual=reach.visual graph_title="Dependency graph" layout="tree" legend=dependencies_legend panel=graph_sections %}
     {% include 'netbox_blast_radius/inc/asset_table.html' with title="Results" count=reach.items|length groups=reach.groups %}
   {% endif %}
 
@@ -71,6 +71,6 @@
         </table>
       {% endif %}
     </div>
-    {% include 'netbox_blast_radius/inc/graph.html' with visual=connection.visual graph_title="Path graph" layout="tree" legend=path_legend height=440 %}
+    {% include 'netbox_blast_radius/inc/graph.html' with visual=connection.visual graph_title="Path graph" layout="path" legend=path_legend panel=graph_sections height=440 %}
   {% endif %}
 {% endblock content %}

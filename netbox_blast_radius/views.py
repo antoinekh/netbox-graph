@@ -12,7 +12,7 @@ from utilities.views import ViewTab, get_default_template, register_model_view
 
 from .forms import WHAT_IF_FIELDS, DependenciesForm, LimitsForm, PathForm, WhatIfForm
 from .graph import node_key
-from .impact import DIRECTION_LABELS, NO_LIMITS, Direction, Explorer, Limits
+from .impact import DIRECTION_LABELS, NO_LIMITS, Asset, Connection, Direction, Explorer, ImpactedAsset, Limits
 from .permissions import (
     viewable_keys,
     visible_change_impact,
@@ -53,10 +53,63 @@ def report_context(report: ImpactReport, user) -> dict:
     return {"report": report, "sections": report_sections(report), "failure_legend": FAILURE_LEGEND}
 
 
-FAILURE_LEGEND = (("failed", "#d63939"), ("down", "#f76707"), ("degraded", "#f59f00"), ("healthy neighbour", "#74b816"))
-IMPACT_LEGEND = (("changed object", "#d63939"), ("impacted by the change", "#f76707"), ("depends on", "#0ca678"))
-PATH_LEGEND = (("from", "#d63939"), ("to", "#ae3ec9"), ("on a path", "#868e96"))
-DEPENDENCIES_LEGEND = (("source", "#d63939"), ("result", "#ae3ec9"), ("on a path", "#868e96"))
+# (label, node state): the graph styles each state, so the legend and the cards share one colour.
+FAILURE_LEGEND = (("Failed", "failed"), ("Down", "down"), ("Degraded", "degraded"), ("Healthy neighbour", "ok"))
+IMPACT_LEGEND = (("Changed", "source"), ("Impacted", "dependent"), ("Depends on", "dependency"), ("On a path", "path"))
+PATH_LEGEND = (("From", "source"), ("To", "target"), ("On a path", "path"))
+DEPENDENCIES_LEGEND = (("Source", "source"), ("Result", "target"), ("On a path", "path"))
+
+
+@dataclass(frozen=True)
+class PanelStep:
+    name: str
+    url: str
+    relation: str
+
+
+@dataclass(frozen=True)
+class PanelRow:
+    """One result beside the graph: selecting it highlights `keys`, the path from the source."""
+
+    name: str
+    type: str
+    hops: int
+    keys: tuple[str, ...]
+    steps: tuple[PanelStep, ...]
+
+
+@dataclass(frozen=True)
+class PanelSection:
+    title: str
+    rows: list[PanelRow]
+
+
+def panel_rows(source: Asset, items: list[ImpactedAsset]) -> list[PanelRow]:
+    start = PanelStep(source.name, source.url, "")
+    return [
+        PanelRow(
+            name=item.asset.name,
+            type=capitalize(item.asset.verbose_name),
+            hops=item.hops,
+            keys=item.keys,
+            steps=(start, *(PanelStep(step.asset.name, step.asset.url, step.relation) for step in item.path)),
+        )
+        for item in sorted(items, key=lambda item: (item.hops, item.asset.name))
+    ]
+
+
+def path_rows(connection: Connection) -> list[PanelRow]:
+    start = PanelStep(connection.start.name, connection.start.url, "")
+    return [
+        PanelRow(
+            name=f"Path {index}",
+            type=" > ".join(step.asset.name for step in path[:-1]) or "Direct link",
+            hops=len(path),
+            keys=keys,
+            steps=(start, *(PanelStep(step.asset.name, step.asset.url, step.relation) for step in path)),
+        )
+        for index, (path, keys) in enumerate(connection.rows, start=1)
+    ]
 
 
 def change_impact_context(explorer: Explorer, obj, user, limits: Limits = NO_LIMITS) -> dict:
@@ -66,6 +119,10 @@ def change_impact_context(explorer: Explorer, obj, user, limits: Limits = NO_LIM
         "dependent_groups": impact.groups(impact.dependents),
         "dependency_groups": impact.groups(impact.dependencies),
         "impact_legend": IMPACT_LEGEND,
+        "graph_sections": [
+            PanelSection("Impacted by the change", panel_rows(impact.source, impact.dependents)),
+            PanelSection("Depends on", panel_rows(impact.source, impact.dependencies)),
+        ],
     }
 
 
@@ -244,16 +301,23 @@ class ExplorerView(PermissionRequiredMixin, View):
                     max_paths=form.cleaned_data["max_paths"] or 10,
                     shortest_only=form.cleaned_data["paths"] != "all",
                 )
-                context.update({"connection": visible_connection(connection, request.user), "path_legend": PATH_LEGEND})
+                connection = visible_connection(connection, request.user)
+                context.update({
+                    "connection": connection,
+                    "path_legend": PATH_LEGEND,
+                    "graph_sections": [PanelSection("Paths", path_rows(connection))] if connection.paths else [],
+                })
         else:
             form = DependenciesForm(data, objects=objects, types=explorer.types())
             if form.is_valid():
                 direction = Direction(form.cleaned_data["direction"] or Direction.DOWNSTREAM)
                 reach = explorer.dependencies_of(explorer.resolve(form.cleaned_data["source"]), direction, form.limits())
+                reach = visible_reach(reach, request.user)
                 context.update({
-                    "reach": visible_reach(reach, request.user),
+                    "reach": reach,
                     "direction_label": DIRECTION_LABELS[direction],
                     "dependencies_legend": DEPENDENCIES_LEGEND,
+                    "graph_sections": [PanelSection("Results", panel_rows(reach.source, reach.items))],
                 })
         context["form"] = form
         return render(request, "netbox_blast_radius/explorer.html", context)
