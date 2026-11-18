@@ -2,7 +2,7 @@
 
 ## Demo data
 
-The NetBox demo data has cables, circuits and power outlets, but no tunnel, no L2VPN, no cabled power feed, no cluster host and no object custom field. `seed_graph_explorer_demo` adds a small, realistic set on top of it, tagged `graph-explorer-demo`, and can run again without creating anything twice:
+The NetBox demo data has cables, circuits and power outlets, but no tunnel, no L2VPN, no cabled power feed, no cluster host and no object custom field. `seed_netbox_graph_demo` adds a small, realistic set on top of it, tagged `netbox-graph-demo`, and can run again without creating anything twice:
 
 | Layer | Added objects |
 |-------|---------------|
@@ -19,17 +19,17 @@ The NetBox demo data has cables, circuits and power outlets, but no tunnel, no L
 
 ```bash
 cd /path/to/netbox/netbox
-python manage.py test netbox_graph_explorer --keepdb
+python manage.py test netbox_graph --keepdb
 ```
 
-52 tests cover relation discovery (the four patterns, generic keys found from the metadata, hidden reverse fields), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), the references layer (tags, device types, object custom fields, generic keys, excluded models), the parts of a result, the filters (max depth, max results with the cut flag, target types that keep the path objects in the graph, layers), type names, paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the Impact tab on any model, the graph cache (one build, a logged create, update, tag change and delete applied in place, a logged cable that rebuilds the curated layers, an unlogged change that waits for the next build), the default max results, the single points of failure job and its permission, the explorer with any source, the API, and permissions (no view permission, hidden objects).
+59 tests cover relation discovery (the four patterns, generic keys found from the metadata, hidden reverse fields), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), the references layer (tags, device types, object custom fields, generic keys, excluded models), the parts of a result, the filters (max depth, max results with the cut flag, target types that keep the path objects in the graph, layers), type names, paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the Impact tab on any model, the graph cache (one build, a logged create, update, tag change and delete applied in place, a logged cable that rebuilds the curated layers, an unlogged change that waits for the next build), the default max results, the single points of failure job and its permission, the explorer with any source, the API, and permissions (no view permission, hidden objects).
 
 3 of these tests need `netbox-custom-objects`: they build a custom object type with the four kinds of object fields and check the change impact and the direct relations through each kind. Without the plugin, they are skipped.
 
 ## Code layout
 
 ```text
-netbox_graph_explorer/
+netbox_graph/
   graph.py          build_graph(): the five curated layers, node and edge attributes, describe(), contacts to notify
   references.py     add_references_layer(): every other stored link, of every model
   relations.py      discover_relations(), EDGE_CLASSES (impact or context), LINK_MODELS, ignored models
@@ -41,7 +41,7 @@ netbox_graph_explorer/
   forms.py          filters of the Impact tab and the explorer, What if form
   views.py          tabs, explorer, What if and SPOF pages
   api/              REST endpoints
-  management/       graph_explorer, graph_explorer_inventory, seed_graph_explorer_demo
+  management/       netbox_graph, netbox_graph_inventory, seed_netbox_graph_demo
   templates/, static/   pages, graph script, Cytoscape.js
   tests/
 docs/               draw.io SVG diagrams

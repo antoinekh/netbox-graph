@@ -72,7 +72,7 @@ def viewable_objects(keys: list[str], user, accept: Callable[[str], bool]) -> di
 
 def object_search(multiple: bool = False, failable: bool = False) -> forms.Widget:
     """A NetBox select that searches every object of the graph, custom objects included, as the user types."""
-    widget = (APISelectMultiple if multiple else APISelect)(api_url=reverse("plugins-api:netbox_graph_explorer-api:objects"))
+    widget = (APISelectMultiple if multiple else APISelect)(api_url=reverse("plugins-api:netbox_graph-api:objects"))
     if failable:
         widget.add_query_param("failable", "true")
     widget.attrs["placeholder"] = "Type a name to search"

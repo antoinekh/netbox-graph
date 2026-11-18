@@ -6,16 +6,16 @@ All endpoints are read-only and return JSON. Objects are named by their key, `ap
 
 | Endpoint | Answer |
 |----------|--------|
-| `GET /api/plugins/graph-explorer/devices/<id>/impact/?types=&layers=&max_depth=&max_results=` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
-| `GET /api/plugins/graph-explorer/impact/?object=<key>&types=&layers=&max_depth=&max_results=` | Change impact of any object of the graph, custom objects included |
-| `GET /api/plugins/graph-explorer/dependencies/?source=<key>&types=&layers=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
-| `GET /api/plugins/graph-explorer/path/?a=<key>&b=<key>&max_hops=10&max_paths=10&shortest=true\|false` | Path mode |
-| `GET /api/plugins/graph-explorer/devices/<id>/failure/` | Failure simulation of a device |
-| `GET /api/plugins/graph-explorer/objects/?q=&failable=true` | The objects that match a name, from the NetBox search index, in the format of a NetBox list: every object of the graph, custom objects included, or with `failable=true` only the objects that can fail. The search fields of the explorer and the What if page read it |
+| `GET /api/plugins/graph/devices/<id>/impact/?types=&layers=&max_depth=&max_results=` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
+| `GET /api/plugins/graph/impact/?object=<key>&types=&layers=&max_depth=&max_results=` | Change impact of any object of the graph, custom objects included |
+| `GET /api/plugins/graph/dependencies/?source=<key>&types=&layers=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
+| `GET /api/plugins/graph/path/?a=<key>&b=<key>&max_hops=10&max_paths=10&shortest=true\|false` | Path mode |
+| `GET /api/plugins/graph/devices/<id>/failure/` | Failure simulation of a device |
+| `GET /api/plugins/graph/objects/?q=&failable=true` | The objects that match a name, from the NetBox search index, in the format of a NetBox list: every object of the graph, custom objects included, or with `failable=true` only the objects that can fail. The search fields of the explorer and the What if page read it |
 
 ```bash
 curl -s -H "Authorization: Bearer nbt_<key>.<token>" \
-  "http://localhost:8000/api/plugins/graph-explorer/impact/?object=dcim.device:9&types=tunnel&max_depth=3"
+  "http://localhost:8000/api/plugins/graph/impact/?object=dcim.device:9&types=tunnel&max_depth=3"
 ```
 
 ## Use it from Python
@@ -24,8 +24,8 @@ In `manage.py nbshell`, a script or a custom check:
 
 ```python
 from dcim.models import Device
-from netbox_graph_explorer.impact import Direction, Explorer, Limits, resolve_types
-from netbox_graph_explorer.simulation import simulate_failure
+from netbox_graph.impact import Direction, Explorer, Limits, resolve_types
+from netbox_graph.simulation import simulate_failure
 
 explorer = Explorer()                       # builds the graph once
 router = Device.objects.get(name="dmi01-scranton-rtr01")

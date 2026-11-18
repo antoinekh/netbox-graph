@@ -14,7 +14,7 @@ Types accept any model: the label (`vpn.tunnel`, `ipam.prefix`), the short name 
 Example: only the tunnels that depend on the hub router, within 3 hops. `Stamford-Yonkers` is there because both of its peers name the hub in their `wan_hub` custom field; follow only the curated layers to leave that link out:
 
 ```text
-$ manage.py graph_explorer dmi01-scranton-rtr01 --types tunnel --max-depth 3
+$ manage.py netbox_graph dmi01-scranton-rtr01 --types tunnel --max-depth 3
 Change on device dmi01-scranton-rtr01
 
 Impacted by the change (2)

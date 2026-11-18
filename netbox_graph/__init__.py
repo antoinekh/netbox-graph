@@ -1,15 +1,17 @@
+from typing import ClassVar
+
 from netbox.plugins import PluginConfig
 
 
-class GraphExplorerConfig(PluginConfig):
-    name = "netbox_graph_explorer"
-    verbose_name = "Graph Explorer"
+class NetBoxGraphConfig(PluginConfig):
+    name = "netbox_graph"
+    verbose_name = "NetBox Graph"
     description = "Explore NetBox as a graph: dependencies, the impact of a change, the effect of a failure"
     version = "0.1.0"
-    base_url = "graph-explorer"
+    base_url = "graph"
     min_version = "4.7.0"
     max_version = "4.7.99"
-    default_settings = {
+    default_settings: ClassVar[dict[str, object]] = {
         # Device roles that traffic must be able to reach.
         "root_roles": ["core-switch"],
         # Provider networks (an MPLS cloud, a transit) are roots too: a branch is up while it reaches its WAN.
@@ -36,4 +38,4 @@ class GraphExplorerConfig(PluginConfig):
         from . import jobs  # noqa: F401
 
 
-config = GraphExplorerConfig
+config = NetBoxGraphConfig

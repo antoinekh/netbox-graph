@@ -11,7 +11,7 @@ from vpn.choices import TunnelTerminationRoleChoices
 
 from .graph import Layer, build_graph, contacts_for, layer_edges, node_key, physical_graph
 
-PLUGIN_NAME = "netbox_graph_explorer"
+PLUGIN_NAME = "netbox_graph"
 
 # Objects whose failure the curated layers can follow. A tag, a tenant or a device type does not fail: a change on it
 # is a change impact question.

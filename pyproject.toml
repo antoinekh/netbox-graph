@@ -3,7 +3,7 @@ requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "netbox-graph-explorer"
+name = "netbox-graph"
 version = "0.1.0"
 description = "NetBox plugin PoC: explore NetBox as a graph, with dependencies, the impact of a change and the effect of a failure"
 readme = "README.md"
@@ -11,10 +11,10 @@ requires-python = ">=3.12.0"
 dependencies = ["networkx>=3.0"]
 
 [tool.setuptools.packages.find]
-include = ["netbox_graph_explorer*"]
+include = ["netbox_graph*"]
 
 [tool.setuptools.package-data]
-netbox_graph_explorer = ["templates/**/*", "static/**/*"]
+netbox_graph = ["templates/**/*", "static/**/*"]
 
 [tool.ruff]
 line-length = 140

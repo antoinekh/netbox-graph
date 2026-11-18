@@ -21,11 +21,11 @@ from virtualization.models import Cluster, ClusterType, VirtualMachine
 from vpn.choices import TunnelTerminationRoleChoices
 from vpn.models import Tunnel, TunnelTermination
 
-from netbox_graph_explorer.cache import GRAPH
-from netbox_graph_explorer.impact import Explorer, Limits, resolve_types
-from netbox_graph_explorer.jobs import SinglePointsOfFailureJob
-from netbox_graph_explorer.relations import EdgeClass, RelationKind, discover_relations
-from netbox_graph_explorer.simulation import State, simulate_failure
+from netbox_graph.cache import GRAPH
+from netbox_graph.impact import Explorer, Limits, resolve_types
+from netbox_graph.jobs import SinglePointsOfFailureJob
+from netbox_graph.relations import EdgeClass, RelationKind, discover_relations
+from netbox_graph.simulation import State, simulate_failure
 
 
 class TestCase(NetBoxTestCase):
@@ -252,7 +252,7 @@ class WhatIfTest(RedundantTopology, TestCase):
 
     def test_search_offers_the_objects_that_can_fail(self):
         self.add_permissions("dcim.view_device", "dcim.view_site")
-        url = reverse("plugins-api:netbox_graph_explorer-api:objects")
+        url = reverse("plugins-api:netbox_graph-api:objects")
         # NetBox fills its search index when a transaction commits, which a test transaction never does.
         search_backend.cache([self.core1.site])
         search_backend.cache([self.core1])
@@ -269,7 +269,7 @@ class WhatIfTest(RedundantTopology, TestCase):
             role=ContactRole.objects.create(name="Operational", slug="operational"),
         )
         self.add_permissions("dcim.view_device", "tenancy.view_contact")
-        url = reverse("plugins:netbox_graph_explorer:what_if")
+        url = reverse("plugins:netbox_graph:what_if")
 
         response = self.client.get(url, {"objects": [f"dcim.device:{self.core1.pk}"]})
 
@@ -278,7 +278,7 @@ class WhatIfTest(RedundantTopology, TestCase):
 
     def test_page_simulates_the_selected_objects(self):
         self.add_permissions("dcim.view_device", "dcim.view_site")
-        url = reverse("plugins:netbox_graph_explorer:what_if")
+        url = reverse("plugins:netbox_graph:what_if")
 
         response = self.client.get(url, {"objects": [f"dcim.device:{self.core1.pk}", f"dcim.device:{self.core2.pk}"]})
 
@@ -364,7 +364,7 @@ class SinglePointsOfFailureJobTest(TestCase):
         Cable(a_terminations=[feed], b_terminations=[PowerPort.objects.create(device=switch, name="PSU0")]).save()
 
     def url(self) -> str:
-        return reverse("plugins:netbox_graph_explorer:spof")
+        return reverse("plugins:netbox_graph:spof")
 
     def test_page_shows_the_last_run_of_the_job(self):
         self.add_permissions("dcim.view_device", "dcim.view_powerpanel", "dcim.view_powerfeed")
@@ -391,7 +391,7 @@ class ImpactApiPermissionTest(TestCase):
         cls.device = make_device("router", "router")
 
     def url(self) -> str:
-        return reverse("plugins-api:netbox_graph_explorer-api:device_impact", kwargs={"pk": self.device.pk})
+        return reverse("plugins-api:netbox_graph-api:device_impact", kwargs={"pk": self.device.pk})
 
     def test_requires_view_permission(self):
         self.assertEqual(self.client.get(self.url()).status_code, 403)
@@ -417,7 +417,7 @@ class DependenciesApiTest(TestCase):
 
     def test_returns_only_the_target_types_with_their_paths(self):
         self.add_permissions("dcim.view_device", "dcim.view_interface", "ipam.view_ipaddress")
-        url = reverse("plugins-api:netbox_graph_explorer-api:dependencies")
+        url = reverse("plugins-api:netbox_graph-api:dependencies")
 
         response = self.client.get(url, {"source": f"dcim.device:{self.core.pk}", "types": "ipam.ipaddress"})
 
@@ -428,11 +428,11 @@ class DependenciesApiTest(TestCase):
 
     def test_default_max_results_applies_and_zero_lifts_it(self):
         self.add_permissions("dcim.view_device", "dcim.view_interface", "ipam.view_ipaddress")
-        url = reverse("plugins-api:netbox_graph_explorer-api:dependencies")
+        url = reverse("plugins-api:netbox_graph-api:dependencies")
         source = f"dcim.device:{self.core.pk}"
-        config = {**settings.PLUGINS_CONFIG["netbox_graph_explorer"], "default_max_results": 1}
+        config = {**settings.PLUGINS_CONFIG["netbox_graph"], "default_max_results": 1}
 
-        with override_settings(PLUGINS_CONFIG={**settings.PLUGINS_CONFIG, "netbox_graph_explorer": config}):
+        with override_settings(PLUGINS_CONFIG={**settings.PLUGINS_CONFIG, "netbox_graph": config}):
             limited = self.client.get(url, {"source": source}).json()
             everything = self.client.get(url, {"source": source, "max_results": 0}).json()
 
@@ -442,7 +442,7 @@ class DependenciesApiTest(TestCase):
 
     def test_hides_objects_the_user_may_not_view(self):
         self.add_permissions("dcim.view_device")
-        url = reverse("plugins-api:netbox_graph_explorer-api:dependencies")
+        url = reverse("plugins-api:netbox_graph-api:dependencies")
 
         response = self.client.get(url, {"source": f"dcim.device:{self.core.pk}", "types": "ipam.ipaddress"})
 
@@ -567,7 +567,7 @@ class ReferencesTest(TestCase):
 
     def test_explorer_accepts_any_object_as_source(self):
         self.add_permissions("dcim.view_device", "dcim.view_site", "ipam.view_prefix")
-        url = reverse("plugins:netbox_graph_explorer:explorer")
+        url = reverse("plugins:netbox_graph:explorer")
 
         response = self.client.get(url, {"mode": "dependencies", "source": f"dcim.site:{self.hub.site.pk}", "target_types": "ipam.prefix"})
 
@@ -576,7 +576,7 @@ class ReferencesTest(TestCase):
 
     def test_search_offers_any_object_of_the_graph(self):
         self.add_permissions("ipam.view_prefix", "dcim.view_device")
-        url = reverse("plugins-api:netbox_graph_explorer-api:objects")
+        url = reverse("plugins-api:netbox_graph-api:objects")
         search_backend.cache([self.prefix])
 
         explorer = self.client.get(url, {"q": "198.51.100"}).json()["results"]
@@ -587,7 +587,7 @@ class ReferencesTest(TestCase):
 
     def test_api_rejects_an_unknown_layer(self):
         self.add_permissions("dcim.view_device")
-        url = reverse("plugins-api:netbox_graph_explorer-api:dependencies")
+        url = reverse("plugins-api:netbox_graph-api:dependencies")
 
         response = self.client.get(url, {"source": f"dcim.device:{self.hub.pk}", "layers": "bogus"})
 

@@ -76,7 +76,7 @@ def edge_class_for(model_label: str) -> EdgeClass:
 
 
 # Bookkeeping, schema and user records: they point to objects, but no asset depends on them.
-IGNORED_APPS = frozenset({"admin", "auth", "contenttypes", "django_rq", "sessions", "social_django", "taggit", "users", "netbox_graph_explorer"})
+IGNORED_APPS = frozenset({"admin", "auth", "contenttypes", "django_rq", "sessions", "social_django", "taggit", "users", "netbox_graph"})
 IGNORED_MODELS = frozenset({
     "core.autosyncrecord", "core.configrevision", "core.job", "core.managedfile", "core.objectchange", "core.objecttype",
     "dcim.cablepath",

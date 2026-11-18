@@ -1,15 +1,15 @@
-function drawGraphExplorer() {
-  const source = document.getElementById("graph-explorer-data");
-  const root = document.querySelector("[data-graph-explorer]");
+function drawNetBoxGraph() {
+  const source = document.getElementById("netbox-graph-data");
+  const root = document.querySelector("[data-netbox-graph]");
   if (!source || !root || typeof cytoscape === "undefined") {
     return;
   }
   const data = JSON.parse(source.textContent);
-  const stage = root.querySelector(".ge-stage");
-  const container = root.querySelector(".ge-canvas");
-  const cardLayer = root.querySelector(".ge-cards");
-  const legend = root.querySelector(".ge-legend");
-  const toolbar = root.querySelector(".ge-toolbar");
+  const stage = root.querySelector(".nbg-stage");
+  const container = root.querySelector(".nbg-canvas");
+  const cardLayer = root.querySelector(".nbg-cards");
+  const legend = root.querySelector(".nbg-legend");
+  const toolbar = root.querySelector(".nbg-toolbar");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   // A failure spreads along links that have no direction, so its graph has no arrows.
   const directed = root.dataset.layout !== "force";
@@ -44,19 +44,19 @@ function drawGraphExplorer() {
   //
 
   const badgeLabels = {};
-  legend.querySelectorAll(".ge-chip[data-state]").forEach((chip) => {
+  legend.querySelectorAll(".nbg-chip[data-state]").forEach((chip) => {
     badgeLabels[chip.dataset.state] = chip.textContent.trim();
   });
 
   const cards = new Map();
   const sizes = new Map();
   data.nodes.forEach((node) => {
-    const card = element("div", "ge-card", "");
+    const card = element("div", "nbg-card", "");
     card.dataset.state = node.state;
     if (BADGE_STATES.includes(node.state) && badgeLabels[node.state]) {
-      card.append(element("span", "ge-badge", badgeLabels[node.state]));
+      card.append(element("span", "nbg-badge", badgeLabels[node.state]));
     }
-    card.append(element("div", "ge-card-name", node.label), element("div", "ge-card-type", capitalize(node.type)));
+    card.append(element("div", "nbg-card-name", node.label), element("div", "nbg-card-type", capitalize(node.type)));
     cardLayer.append(card);
     cards.set(node.id, card);
   });
@@ -345,7 +345,7 @@ function drawGraphExplorer() {
     ["dotted", "Context", layers.has("context")],
   ].forEach(([style, label, present]) => {
     if (present) {
-      const chip = element("span", "ge-chip ge-line", label);
+      const chip = element("span", "nbg-chip nbg-line", label);
       chip.dataset.line = style;
       legend.append(chip);
     }
@@ -372,10 +372,10 @@ function drawGraphExplorer() {
     rows.forEach((row) => {
       const active = row.dataset.path === path;
       row.classList.toggle(row.tagName === "TR" ? "table-active" : "is-active", active);
-      const steps = row.querySelector(".ge-steps");
+      const steps = row.querySelector(".nbg-steps");
       if (steps) {
         steps.hidden = !active;
-        row.querySelector(".ge-row-main").setAttribute("aria-expanded", String(active));
+        row.querySelector(".nbg-row-main").setAttribute("aria-expanded", String(active));
       }
     });
   }
@@ -418,7 +418,7 @@ function drawGraphExplorer() {
   }
 
   rows.forEach((row) => {
-    const trigger = row.querySelector(".ge-row-main") || row;
+    const trigger = row.querySelector(".nbg-row-main") || row;
     if (row.tagName === "TR") {
       row.style.cursor = "pointer";
     }
@@ -469,7 +469,7 @@ function drawGraphExplorer() {
   if (filter) {
     filter.addEventListener("input", () => {
       const text = filter.value.trim().toLowerCase();
-      root.querySelectorAll(".ge-row").forEach((row) => {
+      root.querySelectorAll(".nbg-row").forEach((row) => {
         row.hidden = Boolean(text) && !row.dataset.name.includes(text);
       });
     });
@@ -541,7 +541,7 @@ function drawGraphExplorer() {
 
 // The result tables come after the graph in the page, and the card sizes need the NetBox font.
 (function () {
-  const start = () => (document.fonts ? document.fonts.ready : Promise.resolve()).then(drawGraphExplorer);
+  const start = () => (document.fonts ? document.fonts.ready : Promise.resolve()).then(drawNetBoxGraph);
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start);
   } else {

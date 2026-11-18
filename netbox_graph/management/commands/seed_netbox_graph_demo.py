@@ -29,7 +29,7 @@ from virtualization.models import Cluster, ClusterType, VirtualMachine, VMInterf
 from vpn.choices import L2VPNTypeChoices, TunnelEncapsulationChoices, TunnelTerminationRoleChoices
 from vpn.models import L2VPN, L2VPNTermination, Tunnel, TunnelGroup, TunnelTermination
 
-DEMO_TAG = "graph-explorer-demo"
+DEMO_TAG = "netbox-graph-demo"
 HUB_SITE = "DM-Scranton"
 PEER_SITES = ("DM-Stamford", "DM-Yonkers")
 VOICE_SITES = ("DM-Scranton", "DM-Stamford", "DM-Nashua")

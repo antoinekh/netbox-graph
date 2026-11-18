@@ -1,10 +1,10 @@
 # Configuration
 
 ```python
-PLUGINS = ["netbox_graph_explorer"]
+PLUGINS = ["netbox_graph"]
 
 PLUGINS_CONFIG = {
-    "netbox_graph_explorer": {
+    "netbox_graph": {
         "root_roles": ["core-switch"],
         "root_provider_networks": True,
         "root_circuit_types": ["internet"],

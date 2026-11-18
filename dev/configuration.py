@@ -29,5 +29,5 @@ API_TOKEN_PEPPERS = {1: "dev-only-api-token-pepper-for-netbox-blast-radius-01234
 DEBUG = "test" not in sys.argv
 INTERNAL_IPS = ("127.0.0.1", "::1")
 
-PLUGINS = ["netbox_custom_objects", "netbox_graph_explorer"]
+PLUGINS = ["netbox_custom_objects", "netbox_graph"]
 PLUGINS_CONFIG = {}

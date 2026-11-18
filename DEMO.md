@@ -1,21 +1,21 @@
 # Demo scenarios
 
-All outputs below are real. They come from NetBox 4.7.5 with the `netbox-demo-v4.7.sql` demo data and the objects that `manage.py seed_graph_explorer_demo` adds (see [the demo data](docs/development.md#demo-data)). Run the commands from `/home/antoine/tools/perso/netbox/netbox/netbox` with `../venv/bin/python manage.py ...`. The URLs assume NetBox on `http://localhost:8000`, logged in as `admin`.
+All outputs below are real. They come from NetBox 4.7.5 with the `netbox-demo-v4.7.sql` demo data and the objects that `manage.py seed_netbox_graph_demo` adds (see [the demo data](docs/development.md#demo-data)). Run the commands from `/home/antoine/tools/perso/netbox/netbox/netbox` with `../venv/bin/python manage.py ...`. The URLs assume NetBox on `http://localhost:8000`, logged in as `admin`.
 
 Two questions, two answers:
 
-- **Change impact**: "if I change A, which other assets are impacted?" Everything that depends on A, transitively, whatever the redundancy. This is the main question of the plugin: Impact tab, Dependency explorer, `graph_explorer <object>`.
-- **Failure simulation**: "if A goes down, what loses service?" Only what loses every path to a root, with redundancy taken into account: What if page, `graph_explorer --failure <object>`.
+- **Change impact**: "if I change A, which other assets are impacted?" Everything that depends on A, transitively, whatever the redundancy. This is the main question of the plugin: Impact tab, Dependency explorer, `netbox_graph <object>`.
+- **Failure simulation**: "if A goes down, what loses service?" Only what loses every path to a root, with redundancy taken into account: What if page, `netbox_graph --failure <object>`.
 
 ## 1. A core switch: exposed to the change, protected from the failure
 
 `ncsu-coreswitch1` is one of the two core switches of the NC State campus. Each building switch has two uplinks to each core switch, through patch panels and one dark fiber per building.
 
 - Impact tab: <http://localhost:8000/dcim/devices/96/impact/>
-- Failure: <http://localhost:8000/plugins/graph-explorer/what-if/?objects=dcim.device:96>
+- Failure: <http://localhost:8000/plugins/graph/what-if/?objects=dcim.device:96>
 
 ```text
-$ manage.py graph_explorer ncsu-coreswitch1
+$ manage.py netbox_graph ncsu-coreswitch1
 Change on device ncsu-coreswitch1
 
 Impacted by the change (18)
@@ -62,7 +62,7 @@ Contacts to notify (1)
 ```
 
 ```text
-$ manage.py graph_explorer --failure ncsu-coreswitch1
+$ manage.py netbox_graph --failure ncsu-coreswitch1
 Failed: ncsu-coreswitch1
 
 Context
@@ -78,10 +78,10 @@ The circuit terminations and most of the "depends on" list come from the referen
 
 Cable #124 connects `ncsu128-distswitch1` `xe-0/0/0` to its patch panel. The switch has three more uplinks.
 
-- Failure: <http://localhost:8000/plugins/graph-explorer/what-if/?objects=dcim.cable:124>
+- Failure: <http://localhost:8000/plugins/graph/what-if/?objects=dcim.cable:124>
 
 ```text
-$ manage.py graph_explorer --failure cable:124
+$ manage.py netbox_graph --failure cable:124
 Failed: Cable #124
 No impact: every other object keeps a path to a root.
 ```
@@ -91,12 +91,12 @@ No impact: every other object keeps a path to a root.
 `dmi01-scranton-rtr01` is the hub of the `DMVPN-DM` tunnel. The 12 other branch routers are spokes.
 
 - Impact tab: <http://localhost:8000/dcim/devices/9/impact/>
-- Failure: <http://localhost:8000/plugins/graph-explorer/what-if/?objects=dcim.device:9>
+- Failure: <http://localhost:8000/plugins/graph/what-if/?objects=dcim.device:9>
 
 Change impact, limited to 1 hop (the full answer has 114 assets: 27 devices, 13 circuits, the cluster and 4 VMs, 2 tunnels, the L2VPN, 3 VLANs, 2 applications, 32 IP addresses...):
 
 ```text
-$ manage.py graph_explorer --hops 1 dmi01-scranton-rtr01
+$ manage.py netbox_graph --hops 1 dmi01-scranton-rtr01
 Change on device dmi01-scranton-rtr01
 
 Impacted by the change (15)
@@ -150,7 +150,7 @@ The 12 branch routers are at hop 1 because each one names the hub in its `wan_hu
 Failure:
 
 ```text
-$ manage.py graph_explorer --failure dmi01-scranton-rtr01
+$ manage.py netbox_graph --failure dmi01-scranton-rtr01
 Failed: dmi01-scranton-rtr01
 
 Physical
@@ -201,10 +201,10 @@ The tunnel rules are visible in both answers: a hub reaches every spoke; a spoke
 The Scranton comms closet has one utility feed for its PDU, which powers the router, the switch and both ESXi hosts.
 
 - Impact tab: <http://localhost:8000/dcim/power-feeds/51/impact/>
-- Failure: <http://localhost:8000/plugins/graph-explorer/what-if/?objects=dcim.powerfeed:51>
+- Failure: <http://localhost:8000/plugins/graph/what-if/?objects=dcim.powerfeed:51>
 
 ```text
-$ manage.py graph_explorer --failure feed:"Scranton Feed A"
+$ manage.py netbox_graph --failure feed:"Scranton Feed A"
 Failed: Scranton Feed A
 
 Physical
@@ -238,7 +238,7 @@ The change impact of the same feed lists 116 assets: the 5 Scranton devices and,
 On the campus, each core switch has an A feed from `Panel 1` and a B feed from `Panel 2`:
 
 ```text
-$ manage.py graph_explorer --failure panel:"Panel 1"
+$ manage.py netbox_graph --failure panel:"Panel 1"
 Failed: Panel 1
 
 Power
@@ -248,7 +248,7 @@ Power
 ```
 
 ```text
-$ manage.py graph_explorer --failure panel:"Panel 1" panel:"Panel 2"
+$ manage.py netbox_graph --failure panel:"Panel 1" panel:"Panel 2"
 Failed: Panel 1, Panel 2
 
 Physical
@@ -275,10 +275,10 @@ Physical
 
 The Butler Communications building reaches the MDF through a single dark fiber, `319031`.
 
-- Failure: <http://localhost:8000/plugins/graph-explorer/what-if/?objects=circuits.circuit:30>
+- Failure: <http://localhost:8000/plugins/graph/what-if/?objects=circuits.circuit:30>
 
 ```text
-$ manage.py graph_explorer --failure circuit:319031
+$ manage.py netbox_graph --failure circuit:319031
 Failed: 319031
 
 Physical
@@ -294,7 +294,7 @@ Context
 Each Dunder-Mifflin branch has an MPLS circuit and an Internet circuit. Losing the MPLS circuit of Akron changes nothing, because the Internet circuit is a root too:
 
 ```text
-$ manage.py graph_explorer --failure circuit:KKDG4923
+$ manage.py netbox_graph --failure circuit:KKDG4923
 Failed: KKDG4923
 
 Context
@@ -302,10 +302,10 @@ Context
     notify   Level 3 NOC: Operational contact of circuit KKDG4923
 ```
 
-Losing both circuits isolates the site (What if page: <http://localhost:8000/plugins/graph-explorer/what-if/?objects=circuits.circuit:1&objects=circuits.circuit:19>):
+Losing both circuits isolates the site (What if page: <http://localhost:8000/plugins/graph/what-if/?objects=circuits.circuit:1&objects=circuits.circuit:19>):
 
 ```text
-$ manage.py graph_explorer --failure circuit:KKDG4923 circuit:1002840283
+$ manage.py netbox_graph --failure circuit:KKDG4923 circuit:1002840283
 Failed: KKDG4923, 1002840283
 
 Physical
@@ -331,7 +331,7 @@ Context
 - Dependencies tab: <http://localhost:8000/dcim/devices/9/dependencies/>
 
 ```text
-$ manage.py graph_explorer --relations dmi01-scranton-rtr01
+$ manage.py netbox_graph --relations dmi01-scranton-rtr01
 Relations of device dmi01-scranton-rtr01
 
 Impact (26)
@@ -367,10 +367,10 @@ The four patterns are there: forward fields (site, role, tenant), reverse fields
 
 ## 7. Single points of failure of a site
 
-- Page: <http://localhost:8000/plugins/graph-explorer/single-points-of-failure/?site=DM-Scranton> (the result of the last background run; start `manage.py rqworker` first)
+- Page: <http://localhost:8000/plugins/graph/single-points-of-failure/?site=DM-Scranton> (the result of the last background run; start `manage.py rqworker` first)
 
 ```text
-$ manage.py graph_explorer --spof --site DM-Scranton
+$ manage.py netbox_graph --spof --site DM-Scranton
 devices  VMs services  kind               site                               object
       5    4        2  power              DM-Scranton                        Scranton Feed A
       5    4        2  power              DM-Scranton                        Scranton Utility Panel
@@ -389,10 +389,10 @@ The explorer follows Infrahub Graph Traversal: Dependencies mode lists every obj
 
 Dependencies mode, the virtual machines behind a power feed:
 
-- UI: <http://localhost:8000/plugins/graph-explorer/explorer/?mode=dependencies&source=dcim.powerfeed:51&target_types=virtualization.virtualmachine&max_depth=6>
+- UI: <http://localhost:8000/plugins/graph/explorer/?mode=dependencies&source=dcim.powerfeed:51&target_types=virtualization.virtualmachine&max_depth=6>
 
 ```text
-$ curl -s -H "Authorization: Bearer nbt_<key>.<token>" "http://localhost:8000/api/plugins/graph-explorer/dependencies/?source=dcim.powerfeed:51&types=virtualization.virtualmachine&max_depth=6"
+$ curl -s -H "Authorization: Bearer nbt_<key>.<token>" "http://localhost:8000/api/plugins/graph/dependencies/?source=dcim.powerfeed:51&types=virtualization.virtualmachine&max_depth=6"
 {
   "count": 4,
   "truncated": false,
@@ -416,10 +416,10 @@ $ curl -s -H "Authorization: Bearer nbt_<key>.<token>" "http://localhost:8000/ap
 
 Path mode, two building switches: neither depends on the other, and the shortest links go through either core switch.
 
-- UI: <http://localhost:8000/plugins/graph-explorer/explorer/?mode=path&source=dcim.device:94&destination=dcim.device:93>
+- UI: <http://localhost:8000/plugins/graph/explorer/?mode=path&source=dcim.device:94&destination=dcim.device:93>
 
 ```text
-$ manage.py graph_explorer --path ncsu117-distswitch1 ncsu128-distswitch1
+$ manage.py netbox_graph --path ncsu117-distswitch1 ncsu128-distswitch1
 Neither object depends on the other; they are linked by 2 path(s):
 
   path 1, 8 hops: ncsu117-distswitch1
@@ -447,10 +447,10 @@ Each hop between two devices stands for several parallel cables; the label shows
 
 Path mode, a power feed and a VM: the VM depends on the feed through both hosts of its cluster.
 
-- UI: <http://localhost:8000/plugins/graph-explorer/explorer/?mode=path&source=dcim.powerfeed:51&destination=virtualization.virtualmachine:546>
+- UI: <http://localhost:8000/plugins/graph/explorer/?mode=path&source=dcim.powerfeed:51&destination=virtualization.virtualmachine:546>
 
 ```text
-$ manage.py graph_explorer --path feed:"Scranton Feed A" vm:dm-mail01
+$ manage.py netbox_graph --path feed:"Scranton Feed A" vm:dm-mail01
 dm-mail01 depends on Scranton Feed A (2 path(s)):
 
   path 1, 4 hops: Scranton Feed A
@@ -473,7 +473,7 @@ The references layer follows every stored link of every model. The seed adds two
 A VM that an application lists in its polymorphic multi-object field:
 
 ```text
-$ manage.py graph_explorer vm:dm-mail01 --types application
+$ manage.py netbox_graph vm:dm-mail01 --types application
 Change on virtual machine dm-mail01
 
 Impacted by the change (1)
@@ -490,7 +490,7 @@ A site: its prefixes point to it through the generic key `scope`, the applicatio
 - Impact tab: <http://localhost:8000/dcim/sites/10/impact/?target_types=ipam.prefix&target_types=netbox_custom_objects.table3model&max_depth=1>
 
 ```text
-$ manage.py graph_explorer site:DM-Scranton --types prefix,application --max-depth 1
+$ manage.py netbox_graph site:DM-Scranton --types prefix,application --max-depth 1
 Change on site DM-Scranton
 
 Impacted by the change (7)
@@ -514,10 +514,10 @@ Contacts to notify (3)
 
 What the ERP application depends on, one hop away: each field kind gives a direct dependency.
 
-- Explorer: <http://localhost:8000/plugins/graph-explorer/explorer/?mode=dependencies&source=netbox_custom_objects.table3model:1&direction=upstream>
+- Explorer: <http://localhost:8000/plugins/graph/explorer/?mode=dependencies&source=netbox_custom_objects.table3model:1&direction=upstream>
 
 ```text
-$ manage.py graph_explorer application:ERP --max-depth 1
+$ manage.py netbox_graph application:ERP --max-depth 1
 Change on Application ERP
 
 Impacted by the change (0)
@@ -532,7 +532,7 @@ Depends on (6)
   Sites (1)
     1  DM-Scranton
   Tags (1)
-    1  graph-explorer-demo
+    1  netbox-graph-demo
 
 Contacts to notify (0)
 ```
@@ -542,7 +542,7 @@ Without a depth limit, the application depends on 51 objects: the curated layers
 A shared object reaches every object that uses it. The max results filter keeps the answer short and says so:
 
 ```text
-$ manage.py graph_explorer devicetype:isr1111 --types device --max-depth 1 --max-results 3
+$ manage.py netbox_graph devicetype:isr1111 --types device --max-depth 1 --max-results 3
 Change on device type ISR 1111-8P
 
 Impacted by the change (3, limited to the max results)
@@ -559,7 +559,7 @@ Contacts to notify (0)
 ## Limits and next steps
 
 - **The model decides the answer.** A dependency that NetBox does not hold does not exist for the plugin: routing (BGP sessions, IGP adjacencies), underlay paths of an overlay, application dependencies between VMs. The DMVPN tunnel rides on the Internet circuits, but nothing in NetBox says so; the plugin only knows that a tunnel termination sits on a router interface.
-- **Data quality.** Cable paths must be complete and traced (`manage.py trace_paths`). An uncabled device has no physical dependency, and a power port without a cable is assumed always powered. The demo data needed `seed_graph_explorer_demo` because tunnels, L2VPNs, power cabling, cluster hosts and object custom fields were empty.
+- **Data quality.** Cable paths must be complete and traced (`manage.py trace_paths`). An uncabled device has no physical dependency, and a power port without a cable is assumed always powered. The demo data needed `seed_netbox_graph_demo` because tunnels, L2VPNs, power cabling, cluster hosts and object custom fields were empty.
 - **Roots are a design choice.** They come from `PLUGINS_CONFIG`: core switch roles, provider networks, Internet circuit types. A wrong root gives wrong orientations and wrong failures.
 - **Exposure is not outage.** Change impact lists every dependent asset; whether it breaks depends on redundancy (failure simulation) and on things the plugin cannot see (protocol timers, application failover).
 - **References have a fixed direction.** The holder depends on what it references. That is right for most fields and wrong for some (a virtual chassis and its master, a config context and its sites). A custom field like `wan_hub` becomes a dependency whether it means one or not.

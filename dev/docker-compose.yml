@@ -1,5 +1,5 @@
 # Services only: NetBox itself runs from source on the host.
-name: netbox-graph-explorer
+name: netbox-graph
 
 services:
   postgres:

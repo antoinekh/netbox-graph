@@ -4,13 +4,13 @@
 |------|-----|---------|
 | Impact tab | `/<object>/impact/` on every model with a page, plugin models included | Filter bar (target types, layers, max depth, max results), change impact with the dependency graph, impacted assets with their paths, what the object depends on, contacts to notify; buttons to simulate a failure and to open the explorer |
 | Dependencies tab | `/<object>/dependencies/` on every model with a page | Direct relations, impact and context columns, with the storage pattern of each |
-| Dependency explorer | `/plugins/graph-explorer/explorer/` | Dependencies mode and Path mode. The source and destination fields search every object of the graph as you type, custom objects included (`ERP (Application)`). A link can also give the source by its key: `?source=netbox_custom_objects.table3model:1` |
-| What if | `/plugins/graph-explorer/what-if/?objects=<key>` | One search field across every object that can fail; select one or more objects and simulate their failure. The Impact tab and the SPOF page link to it with the object selected |
-| Single points of failure | `/plugins/graph-explorer/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown; "Run now" (permission `core.add_job`) queues a run |
+| Dependency explorer | `/plugins/graph/explorer/` | Dependencies mode and Path mode. The source and destination fields search every object of the graph as you type, custom objects included (`ERP (Application)`). A link can also give the source by its key: `?source=netbox_custom_objects.table3model:1` |
+| What if | `/plugins/graph/what-if/?objects=<key>` | One search field across every object that can fail; select one or more objects and simulate their failure. The Impact tab and the SPOF page link to it with the object selected |
+| Single points of failure | `/plugins/graph/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown; "Run now" (permission `core.add_job`) queues a run |
 
 A tab needs a URL route for its model; NetBox skips a tab without one. Custom object pages build their own routes, so they get no plugin tab: open a custom object in the explorer instead.
 
-The explorer, the What if page and the SPOF page are in the Plugins menu, under Graph Explorer.
+The explorer, the What if page and the SPOF page are in the Plugins menu, under NetBox Graph.
 
 ## The graph view
 
@@ -27,7 +27,7 @@ The graph follows the Infrahub Graph Traversal view, inside the NetBox look:
 - A large answer starts at a readable zoom on the source, instead of a frame of dots. Fit shows everything.
 - The view follows the NetBox light and dark themes. Motion follows the reduced motion setting of the system.
 
-How it is built: [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN), draws the links and handles zoom and pan. The cards are HTML elements in a layer that follows the Cytoscape viewport, so their text stays sharp at any zoom and takes the NetBox fonts and colours from CSS. The layout is computed in `graph_explorer.js`: a breadth-first search gives the column of each object, and a few barycenter sweeps order each column to reduce crossings. There is no PNG export: a canvas export would lose the HTML cards.
+How it is built: [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN), draws the links and handles zoom and pan. The cards are HTML elements in a layer that follows the Cytoscape viewport, so their text stays sharp at any zoom and takes the NetBox fonts and colours from CSS. The layout is computed in `graph.js`: a breadth-first search gives the column of each object, and a few barycenter sweeps order each column to reduce crossings. There is no PNG export: a canvas export would lose the HTML cards.
 
 ## Permissions
 
