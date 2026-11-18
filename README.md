@@ -17,6 +17,7 @@ No table, no sync: the plugin reads NetBox and builds a graph in memory with [ne
 - [Filters and limits](#filters-and-limits)
 - [Performance](#performance)
 - [Close to Infrahub Graph Traversal](#close-to-infrahub-graph-traversal)
+- [Does it use a graph database?](#does-it-use-a-graph-database)
 - [User interface](#user-interface)
 - [REST API](#rest-api)
 - [Command line](#command-line)
@@ -263,7 +264,27 @@ The Dependency explorer follows the two modes of Infrahub Graph Traversal (Infra
 | The schema decides which relationships to follow | Every stored relation is followed; the curated layers decide where the field direction is wrong (cables oriented from the roots, tunnel roles), and the layer filter narrows the search |
 | Exposure, not impact | Change impact is exposure; failure simulation adds the redundancy rules that Infrahub leaves to custom checks |
 | Branch and time on every edge | Not available: the graph is the current state of NetBox |
-| Graph database (Neo4j), traversal in Cypher | Relational database, graph rebuilt in Python on each request |
+| Graph database (Neo4j), traversal in Cypher | Relational database, graph rebuilt in Python on each request; see [Does it use a graph database?](#does-it-use-a-graph-database) |
+| Layered graph, result list beside it, path highlighted with relationship names | The same: see [The graph view](#the-graph-view) |
+
+## Does it use a graph database?
+
+No. The plugin does not use [Apache AGE](https://age.apache.org/), the PostgreSQL extension that adds a graph and openCypher queries, or any other graph database. NetBox keeps its data in plain PostgreSQL tables. On each request, the plugin reads them with the Django ORM and builds the graph in Python memory with networkx.
+
+Why not, for this PoC:
+
+- **The graph is small.** The demo has 6,936 nodes and 11,451 edges. networkx answers a change impact in about 25 ms. A Cypher query would not answer faster at this size; the cost is the build (0.85 s), not the query.
+- **AGE does not remove the build.** NetBox writes to its own tables, not to an AGE graph. To use AGE, the plugin must copy every object and every relation into the graph, and keep the copy in sync on every change: a full load, then one update per change event. That is the same work as a graph cache, plus a second store to keep correct.
+- **It changes the database.** `CREATE EXTENSION age` needs a privileged user, and the library must be installed on the PostgreSQL server. Many managed PostgreSQL services do not offer AGE. A NetBox plugin that needs a database extension is harder to install than one that needs `pip install`.
+- **The rules are Python.** Cable orientation from the roots, tunnel roles and redundancy are not plain traversals. They stay in Python with or without a graph store.
+
+When AGE (or another graph store) starts to pay off:
+
+- The instance is large (hundreds of thousands of objects), so even a cached in-memory graph is too big or too slow to rebuild.
+- Users write their own traversals, with patterns, depths and filters, and openCypher is the language they want.
+- The graph must follow `netbox-branching` branches or keep a history, as Infrahub does with a branch and a time on every edge.
+
+The next step before a graph database is cheaper: keep the graph in memory between requests, and update it from NetBox change events (`EVENTS_PIPELINE`, or a background job). Plain PostgreSQL recursive queries (`WITH RECURSIVE`) are another option for one fixed traversal, without a new extension.
 
 ## User interface
 
@@ -277,7 +298,24 @@ The Dependency explorer follows the two modes of Infrahub Graph Traversal (Infra
 
 A tab needs a URL route for its model; NetBox skips a tab without one. Custom object pages build their own routes, so they get no plugin tab: open a custom object in the explorer instead.
 
-The explorer, the What if page and the SPOF page are in the Plugins menu, under Blast Radius. The graphs use [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN). Select a result row to highlight its path; select a node to open the object.
+The explorer, the What if page and the SPOF page are in the Plugins menu, under Blast Radius.
+
+### The graph view
+
+![Dependency explorer: the VMs and applications behind Scranton Feed A, with the path to the ERP application highlighted](docs/explorer-graph.png)
+
+The graph follows the Infrahub Graph Traversal view, inside the NetBox look:
+
+- **Columns are hops.** The source sits in the middle. What it depends on is on the left, what a change impacts is on the right, one column per hop. A path reads from its start on the left to its end on the right. A failure spreads from the failed objects on the left. A hop with more than 12 objects wraps into several columns. The toolbar switches to top to bottom.
+- **Each object is a card** with its name and its type. The border tells its role: changed or failed (red), impacted or down (orange), depends on (indigo), result (purple), degraded (yellow), healthy (green), on a path (neutral). Only the source, a failed object and a single path end carry a badge.
+- **Links are thin and neutral.** A link from a curated layer is solid, a reference is dashed, a context link is dotted.
+- **The results are beside the graph.** Select a result to highlight its path in the NetBox primary colour, with the relationship name on each link, and to zoom to it. The list then shows the steps of the path. Filter the list by name. A row of the result tables below the graph does the same.
+- **Select an object** in the graph to highlight the path to it, or its direct links when it is not a result. Double-click it, or use the open button of the toolbar, to open its page.
+- **Toolbar:** zoom out, fit, zoom in, direction, every relationship name, open the selected object.
+- A large answer starts at a readable zoom on the source, instead of a frame of dots. Fit shows everything.
+- The view follows the NetBox light and dark themes. Motion follows the reduced motion setting of the system.
+
+How it is built: [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN), draws the links and handles zoom and pan. The cards are HTML elements in a layer that follows the Cytoscape viewport, so their text stays sharp at any zoom and takes the NetBox fonts and colours from CSS. The layout is computed in `blast_radius.js`: a breadth-first search gives the column of each object, and a few barycenter sweeps order each column to reduce crossings. There is no PNG export: a canvas export would lose the HTML cards.
 
 ## REST API
 
@@ -437,7 +475,8 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 
 **Scale and freshness.**
 
-- The graph is rebuilt on each request: 0.85 s and 330 queries on 6,936 nodes, of which the references layer is half. On tens of thousands of devices, it needs a cache refreshed on change events (NetBox `EVENTS_PIPELINE` or a background job), or a graph database. Apache AGE keeps PostgreSQL and adds Cypher; it pays off when users write their own traversals, or when the graph must follow NetBox branches.
+- The graph is rebuilt on each request: 0.85 s and 330 queries on 6,936 nodes, of which the references layer is half. On tens of thousands of devices, it needs a cache refreshed on change events (NetBox `EVENTS_PIPELINE` or a background job), or a graph database: see [Does it use a graph database?](#does-it-use-a-graph-database).
+- The graph view draws every object of the answer. Beyond a few hundred cards it becomes slow and hard to read; use the filters.
 - The single points of failure page runs one simulation per candidate and does not scale beyond a few thousand candidates.
 - The graph has no time and no branch: it cannot tell the impact of a planned change in a `netbox-branching` branch, as Infrahub does.
 
