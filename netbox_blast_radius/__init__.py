@@ -26,7 +26,14 @@ class BlastRadiusConfig(PluginConfig):
         # seconds (to catch changes that are not logged, such as a shell script) or after this many changes at once.
         "graph_max_age": 3600,
         "graph_max_changes": 500,
+        # Minutes between two runs of the single points of failure job (the job also runs on demand from its page).
+        "spof_interval": 60,
     }
+
+    def ready(self):
+        super().ready()
+        # The job registers itself as a NetBox system job; the rqworker command schedules it.
+        from . import jobs  # noqa: F401
 
 
 config = BlastRadiusConfig

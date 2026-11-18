@@ -4,6 +4,28 @@
 
 {% block content %}
   <div class="card">
+    <div class="card-body d-flex flex-wrap align-items-center gap-3">
+      <div>
+        {% if job %}
+          Computed {{ job.completed|timesince }} ago by the background job <a href="{{ job.get_absolute_url }}">{{ job.name }}</a>.
+        {% else %}
+          Not computed yet. The background job runs when <code>manage.py rqworker</code> starts, then every {{ interval }} minutes.
+        {% endif %}
+        {% if pending %}
+          <span class="badge text-bg-blue ms-1">Run {{ pending.get_status_display|lower }}</span>
+        {% elif next_run %}
+          <span class="text-secondary">Next run in {{ next_run.scheduled|timeuntil }}.</span>
+        {% endif %}
+      </div>
+      {% if can_run and not pending %}
+        <form method="post" class="ms-auto">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-outline-primary"><i class="mdi mdi-refresh"></i> Run now</button>
+        </form>
+      {% endif %}
+    </div>
+  </div>
+  <div class="card">
     <div class="card-body">
       <form method="get" class="row g-2 align-items-center">
         <div class="col-auto">

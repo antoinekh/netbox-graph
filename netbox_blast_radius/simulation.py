@@ -1,6 +1,6 @@
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 
 import networkx as nx
@@ -438,6 +438,32 @@ class SinglePointOfFailure:
     @property
     def impacted_services(self) -> int:
         return self.report.count("vpn.tunnel") + self.report.count("vpn.l2vpn")
+
+
+def _impact_to_data(impact: Impact) -> dict:
+    return {**asdict(impact), "state": impact.state.value}
+
+
+def _impact_from_data(data: dict) -> Impact:
+    return Impact(**{**data, "state": State(data["state"])})
+
+
+def spof_to_data(spof: SinglePointOfFailure) -> dict:
+    """JSON for a background job result; the drawing and the roots are left out, the page does not show them."""
+    return {
+        "key": spof.key, "model": spof.model, "name": spof.name, "url": spof.url, "site": spof.site, "kind": spof.kind,
+        "failed": [_impact_to_data(impact) for impact in spof.report.failed],
+        "impacted": [_impact_to_data(impact) for impact in spof.report.impacted],
+    }
+
+
+def spof_from_data(data: dict) -> SinglePointOfFailure:
+    report = ImpactReport(
+        failed=[_impact_from_data(impact) for impact in data["failed"]],
+        impacted=[_impact_from_data(impact) for impact in data["impacted"]],
+        roots=set(),
+    )
+    return SinglePointOfFailure(data["key"], data["model"], data["name"], data["url"], data["site"], data["kind"], report)
 
 
 def single_points_of_failure(graph: nx.MultiDiGraph | None = None) -> list[SinglePointOfFailure]:

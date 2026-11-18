@@ -1,5 +1,6 @@
 import uuid
 from unittest import skipUnless
+from unittest.mock import patch
 
 from core.choices import ObjectChangeActionChoices
 from core.models import ObjectType
@@ -21,6 +22,7 @@ from vpn.models import Tunnel, TunnelTermination
 
 from netbox_blast_radius.cache import GRAPH
 from netbox_blast_radius.impact import Explorer, Limits, resolve_types
+from netbox_blast_radius.jobs import SinglePointsOfFailureJob
 from netbox_blast_radius.relations import EdgeClass, RelationKind, discover_relations
 from netbox_blast_radius.simulation import State, simulate_failure
 
@@ -293,6 +295,38 @@ class PowerTest(TestCase):
         report = simulate_failure([self.panel_a, self.panel_b])
 
         self.assertEqual(impacted_names(report, "dcim.device"), {"switch"})
+
+
+class SinglePointsOfFailureJobTest(TestCase):
+    """A switch on a single feed: the panel and the feed are single points of failure."""
+
+    @classmethod
+    def setUpTestData(cls):
+        switch = make_device("switch", "core-switch")
+        panel = PowerPanel.objects.create(site=switch.site, name="Panel A")
+        feed = PowerFeed.objects.create(power_panel=panel, name="Feed A")
+        Cable(a_terminations=[feed], b_terminations=[PowerPort.objects.create(device=switch, name="PSU0")]).save()
+
+    def url(self) -> str:
+        return reverse("plugins:netbox_blast_radius:spof")
+
+    def test_page_shows_the_last_run_of_the_job(self):
+        self.add_permissions("dcim.view_device", "dcim.view_powerpanel", "dcim.view_powerfeed")
+        self.assertEqual(self.client.get(self.url()).context["rows"], [])
+
+        SinglePointsOfFailureJob.enqueue(immediate=True)
+
+        names = {row.spof.name for row in self.client.get(self.url()).context["rows"]}
+        self.assertEqual(names, {"Panel A", "Feed A"})
+
+    def test_running_the_job_needs_the_job_permission(self):
+        self.add_permissions("dcim.view_device")
+        with patch.object(SinglePointsOfFailureJob, "enqueue") as enqueue:
+            self.assertEqual(self.client.post(self.url()).status_code, 403)
+            self.add_permissions("core.add_job")
+            self.assertEqual(self.client.post(self.url()).status_code, 302)
+
+        enqueue.assert_called_once()
 
 
 class ImpactApiPermissionTest(TestCase):

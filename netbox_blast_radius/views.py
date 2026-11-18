@@ -3,10 +3,12 @@ from dataclasses import dataclass
 from django.apps import apps
 from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.db import models
-from django.shortcuts import render
+from django.http import HttpResponseForbidden
+from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.http import urlencode
 from django.views.generic import View
+from netbox.plugins import get_plugin_config
 from netbox.views import generic
 from utilities.views import ViewTab, get_default_template, register_model_view
 
@@ -14,6 +16,7 @@ from .cache import GRAPH
 from .forms import WHAT_IF_FIELDS, DependenciesForm, LimitsForm, PathForm, WhatIfForm
 from .graph import node_key
 from .impact import DIRECTION_LABELS, NO_LIMITS, Asset, Connection, Direction, Explorer, ImpactedAsset, Limits, max_results_from
+from .jobs import SinglePointsOfFailureJob, latest_result, next_run, pending_run
 from .permissions import (
     viewable_keys,
     visible_change_impact,
@@ -24,7 +27,7 @@ from .permissions import (
     visible_spofs,
 )
 from .relations import EdgeClass, Relation, discover_relations, is_ignored
-from .simulation import ImpactReport, SinglePointOfFailure, simulate_failure, single_points_of_failure
+from .simulation import PLUGIN_NAME, ImpactReport, SinglePointOfFailure, simulate_failure
 
 RELATIONS_SHOWN_PER_GROUP = 25
 
@@ -246,10 +249,22 @@ class SpofRow:
 
 
 class SinglePointsOfFailureView(PermissionRequiredMixin, View):
+    """The result of the last background run; a full analysis per request would take minutes on a large network."""
+
     permission_required = "dcim.view_device"
+    # Running the analysis loads the worker, so it needs the right to start a job.
+    run_permission = "core.add_job"
+
+    def post(self, request):
+        if not request.user.has_perm(self.run_permission):
+            return HttpResponseForbidden()
+        if pending_run() is None:
+            SinglePointsOfFailureJob.enqueue(user=request.user)
+        return redirect(reverse("plugins:netbox_blast_radius:spof"))
 
     def get(self, request):
-        spofs = visible_spofs(single_points_of_failure(), request.user)
+        job, spofs = latest_result()
+        spofs = visible_spofs(spofs, request.user)
         sites = sorted({site for spof in spofs for site in spof.site.split(", ") if site})
         site = request.GET.get("site", "")
         if site:
@@ -257,7 +272,18 @@ class SinglePointsOfFailureView(PermissionRequiredMixin, View):
         sort = request.GET.get("sort", "devices")
         spofs.sort(key=SPOF_SORTS.get(sort, SPOF_SORTS["devices"]))
         rows = [SpofRow(spof) for spof in spofs]
-        return render(request, "netbox_blast_radius/spof.html", {"rows": rows, "columns": SPOF_COLUMNS, "sites": sites, "site": site, "sort": sort})
+        return render(request, "netbox_blast_radius/spof.html", {
+            "rows": rows,
+            "columns": SPOF_COLUMNS,
+            "sites": sites,
+            "site": site,
+            "sort": sort,
+            "job": job,
+            "pending": pending_run(),
+            "next_run": next_run(),
+            "can_run": request.user.has_perm(self.run_permission),
+            "interval": get_plugin_config(PLUGIN_NAME, "spof_interval"),
+        })
 
 
 class WhatIfView(PermissionRequiredMixin, View):
