@@ -84,7 +84,8 @@ class ObjectChoicesMixin:
 
     object_fields: tuple[str, ...] = ()
 
-    def set_object_choices(self, selected: dict[str, models.Model]) -> None:
+    def __init__(self, *args, selected: dict[str, models.Model], **kwargs):
+        super().__init__(*args, **kwargs)
         for name in self.object_fields:
             self.fields[name].widget = object_search()
             self.fields[name].choices = [("", "---------"), *((key, object_label(obj)) for key, obj in selected.items())]
@@ -96,10 +97,6 @@ class DependenciesForm(ObjectChoicesMixin, LimitsForm):
     field_order = ("source", "target_types", "direction", "layers", "max_depth", "max_results")
     object_fields = ("source",)
 
-    def __init__(self, *args, selected: dict[str, models.Model], **kwargs):
-        super().__init__(*args, **kwargs)
-        self.set_object_choices(selected)
-
 
 class PathForm(ObjectChoicesMixin, forms.Form):
     source = forms.ChoiceField()
@@ -109,10 +106,6 @@ class PathForm(ObjectChoicesMixin, forms.Form):
     paths = forms.ChoiceField(required=False, choices=(("shortest", "Shortest paths only"), ("all", "Every path within the max depth")))
     object_fields = ("source", "destination")
 
-    def __init__(self, *args, selected: dict[str, models.Model], **kwargs):
-        super().__init__(*args, **kwargs)
-        self.set_object_choices(selected)
-
 
 class WhatIfForm(forms.Form):
     """One search across every type that can fail, so a site, a rack, a port or a VM fails as easily as a device."""
@@ -121,7 +114,6 @@ class WhatIfForm(forms.Form):
 
     def __init__(self, *args, user, **kwargs):
         super().__init__(*args, **kwargs)
-        self.user = user
         self.fields["objects"].widget = object_search(multiple=True, failable=True)
         # The selected objects must be choices, so the form shows them again after the simulation.
         keys = self.data.getlist("objects") if self.is_bound else []
