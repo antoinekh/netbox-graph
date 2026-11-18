@@ -33,6 +33,13 @@ VIRTUAL_ENV=$PWD/venv uv pip install netboxlabs-netbox-custom-objects==1.0.0
 
 `netboxlabs-netbox-custom-objects` is optional. `dev/configuration.py` enables it, so the demo and the tests cover custom objects. Without it, remove it from `PLUGINS`: the plugin still works, and the custom object tests are skipped.
 
+Then collect the static files once, and again after each NetBox upgrade. The dev server serves the pages without them, but NetBox reads `static/rack_elevation.css` from disk to draw a rack, so a device or rack page fails with `FileNotFoundError` without it:
+
+```bash
+cd /home/antoine/tools/perso/netbox/netbox/netbox
+../venv/bin/python manage.py collectstatic --no-input
+```
+
 `psycopg[binary]` replaces `psycopg[c]` because `psycopg[c]` needs `pg_config` (the `libpq-dev` package) to build.
 
 ## Start
