@@ -72,6 +72,7 @@ class Settings:
     default_max_results: int | None
     graph_max_age: int
     graph_max_changes: int
+    spof_interval: int
 
 
 def get_settings() -> Settings:
@@ -84,6 +85,7 @@ def get_settings() -> Settings:
         default_max_results=get_plugin_config(PLUGIN_NAME, "default_max_results") or None,
         graph_max_age=get_plugin_config(PLUGIN_NAME, "graph_max_age"),
         graph_max_changes=get_plugin_config(PLUGIN_NAME, "graph_max_changes"),
+        spof_interval=get_plugin_config(PLUGIN_NAME, "spof_interval"),
     )
 
 

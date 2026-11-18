@@ -1,12 +1,11 @@
 from core.choices import JobStatusChoices
 from core.models import Job
 from netbox.jobs import JobRunner, system_job
-from netbox.plugins import get_plugin_config
 
-from .simulation import PLUGIN_NAME, SinglePointOfFailure, single_points_of_failure, spof_from_data, spof_to_data
+from .simulation import SinglePointOfFailure, get_settings, single_points_of_failure, spof_from_data, spof_to_data
 
 
-@system_job(interval=get_plugin_config(PLUGIN_NAME, "spof_interval"))
+@system_job(interval=get_settings().spof_interval)
 class SinglePointsOfFailureJob(JobRunner):
     """One failure simulation per candidate is too slow for a page, so a background worker runs them and keeps the result."""
 

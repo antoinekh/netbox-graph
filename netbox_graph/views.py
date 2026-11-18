@@ -8,7 +8,6 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.http import urlencode
 from django.views.generic import View
-from netbox.plugins import get_plugin_config
 from netbox.views import generic
 from utilities.views import ViewTab, get_default_template, register_model_view
 
@@ -38,7 +37,7 @@ from .permissions import (
     visible_spofs,
 )
 from .relations import EdgeClass, Relation, discover_relations, is_ignored
-from .simulation import FAILABLE_MODELS, PLUGIN_NAME, ImpactReport, SinglePointOfFailure, simulate_failure
+from .simulation import FAILABLE_MODELS, ImpactReport, SinglePointOfFailure, get_settings, simulate_failure
 
 RELATIONS_SHOWN_PER_GROUP = 25
 
@@ -287,7 +286,7 @@ class SinglePointsOfFailureView(PermissionRequiredMixin, View):
             "pending": pending_run(),
             "next_run": next_run(),
             "can_run": request.user.has_perm(self.run_permission),
-            "interval": get_plugin_config(PLUGIN_NAME, "spof_interval"),
+            "interval": get_settings().spof_interval,
         })
 
 
