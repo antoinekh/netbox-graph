@@ -217,7 +217,7 @@ class Simulation:
         self.services_loss()
         self.contacts_to_notify()
         report = ImpactReport(failed=self.failed_impacts(), impacted=list(self.impacted.values()))
-        report.visual = self.visual(report)
+        report.visual = impacted_subgraph(self.graph, report)
         return report
 
     def name(self, key: str) -> str:
@@ -382,9 +382,6 @@ class Simulation:
         concerned = set(self.failed_nodes) | {key for key, impact in self.impacted.items() if impact.model != "ipam.ipaddress"}
         for contact, reason in contacts_for(self.graph, concerned).items():
             self.add(contact, State.NOTIFY, reason)
-
-    def visual(self, report: ImpactReport) -> dict:
-        return impacted_subgraph(self.graph, report)
 
 
 def physical_graph_neighbors(graph: nx.MultiDiGraph, key: str) -> set[str]:
