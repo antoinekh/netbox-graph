@@ -9,7 +9,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from ..impact import ChangeImpact, Connection, Direction, Explorer, Limits, Reach, resolve_types
+from ..impact import ChangeImpact, Connection, Direction, Explorer, Limits, Reach, resolve_layers, resolve_types
 from ..permissions import visible_change_impact, visible_connection, visible_reach, visible_report
 from ..simulation import ImpactReport, simulate_failure
 
@@ -63,12 +63,13 @@ def report_as_dict(report: ImpactReport) -> dict:
 
 
 def limits_from(params) -> Limits:
-    """`types` (comma-separated, `vpn.tunnel` or `tunnel`), `max_depth`, `max_results`; absent means no limit."""
+    """`types` (comma-separated, `vpn.tunnel` or `tunnel`), `layers`, `max_depth`, `max_results`; absent means no limit."""
     try:
         return Limits(
             max_depth=int(params["max_depth"]) if params.get("max_depth") else None,
             max_results=int(params["max_results"]) if params.get("max_results") else None,
             target_models=resolve_types(params.get("types", "").split(",")),
+            layers=resolve_layers(params.get("layers", "").split(",")),
         )
     except ValueError as error:
         raise ValidationError(str(error)) from error

@@ -1,5 +1,7 @@
 from circuits.models import Circuit, ProviderNetwork
 from dcim.models import Cable, Device, PowerFeed, PowerPanel
+from django.apps import apps
+from django.core.exceptions import FieldDoesNotExist
 from django.core.management.base import BaseCommand, CommandError
 from django.db import models
 from ipam.models import VLAN
@@ -7,11 +9,11 @@ from virtualization.models import Cluster, VirtualMachine
 from vpn.models import L2VPN, Tunnel
 
 from ...graph import build_graph
-from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset, Limits, group_title, resolve_types
+from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset, Limits, group_title, resolve_layers, resolve_types
 from ...relations import EdgeClass, discover_relations
 from ...simulation import ImpactReport, simulate_failure, single_points_of_failure
 
-# An object is named `<prefix>:<name>`; a bare name is a device.
+# An object is named `<prefix>:<name>`, `<type>:<name, slug or pk>` or `<app_label.model>:<pk>`; a bare name is a device.
 PREFIXES: dict[str, tuple[type[models.Model], str]] = {
     "device": (Device, "name"),
     "panel": (PowerPanel, "name"),
@@ -31,10 +33,11 @@ class Command(BaseCommand):
     help = "Print what a change on an object impacts, what breaks if objects fail, how two objects are linked, or the SPOFs"
 
     def add_arguments(self, parser) -> None:
-        parser.add_argument("objects", nargs="*", help="device names, or prefix:name with prefix in " + ", ".join(PREFIXES))
+        parser.add_argument("objects", nargs="*", help="device names, type:name (site:DM-Scranton) or app_label.model:pk (dcim.site:3)")
         parser.add_argument("--max-depth", "--hops", dest="hops", type=int, help="stop after this many hops (default: no limit)")
         parser.add_argument("--max-results", type=int, help="keep only the closest results (default: no limit)")
         parser.add_argument("--types", help="keep only these types, comma-separated: tunnel,ipaddress or vpn.tunnel")
+        parser.add_argument("--layers", help="follow only these layers, comma-separated: physical,power,virtualization,services,references")
         parser.add_argument("--failure", action="store_true", help="simulate the failure of the objects (redundancy-aware)")
         parser.add_argument("--path", action="store_true", help="show how the two objects are linked")
         parser.add_argument("--all-paths", action="store_true", help="with --path, list every path within --hops, not only the shortest")
@@ -57,7 +60,12 @@ class Command(BaseCommand):
                 self.print_relations(objects[0])
             else:
                 try:
-                    limits = Limits(options["hops"], options["max_results"], resolve_types((options["types"] or "").split(",")))
+                    limits = Limits(
+                        options["hops"],
+                        options["max_results"],
+                        resolve_types((options["types"] or "").split(",")),
+                        resolve_layers((options["layers"] or "").split(",")),
+                    )
                 except ValueError as error:
                     raise CommandError(str(error)) from error
                 self.print_change_impact(Explorer().change_impact(objects[0], limits))
@@ -65,12 +73,33 @@ class Command(BaseCommand):
             raise CommandError("give one object (change impact), objects with --failure, two with --path, or --spof")
 
     def resolve(self, name: str) -> models.Model:
-        prefix, _, value = name.rpartition(":") if name.split(":")[0] in PREFIXES else ("device", "", name)
-        model, field = PREFIXES[prefix]
+        prefix, separator, value = name.partition(":")
+        if not separator:
+            prefix, value = "device", name
+        if prefix in PREFIXES:
+            model, field = PREFIXES[prefix]
+        else:
+            try:
+                (label,) = resolve_types([prefix])
+            except ValueError as error:
+                raise CommandError(str(error)) from error
+            model = apps.get_model(label)
+            field = "pk" if value.isdigit() else self.lookup_field(model)
         try:
             return model.objects.get(**{field: value})
         except (model.DoesNotExist, model.MultipleObjectsReturned, ValueError) as error:
             raise CommandError(f"{model._meta.verbose_name} {value!r}: {error}") from error
+
+    @staticmethod
+    def lookup_field(model: type[models.Model]) -> str:
+        """`name` when the model has one, else `slug` (device types), else the primary key."""
+        for name in ("name", "slug"):
+            try:
+                model._meta.get_field(name)
+            except FieldDoesNotExist:
+                continue
+            return name
+        return "pk"
 
     def print_report(self, report: ImpactReport) -> None:
         self.stdout.write(self.style.MIGRATE_HEADING("Failed: " + ", ".join(impact.name for impact in report.failed)))

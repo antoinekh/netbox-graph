@@ -1,12 +1,17 @@
+from unittest import skipUnless
+
+from core.models import ObjectType
 from dcim.models import Cable, Device, DeviceRole, Interface, PowerFeed, PowerPanel, PowerPort, Site
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.urls import reverse
 from extras.choices import CustomFieldTypeChoices
-from extras.models import CustomField
-from ipam.models import IPAddress
+from extras.models import CustomField, Tag
+from ipam.models import VLAN, IPAddress, Prefix
 from tenancy.models import Contact, ContactAssignment, ContactRole
 from utilities.testing import TestCase
 from utilities.testing.utils import create_test_device
+from virtualization.models import Cluster, ClusterType, VirtualMachine
 from vpn.choices import TunnelTerminationRoleChoices
 from vpn.models import Tunnel, TunnelTermination
 
@@ -75,6 +80,22 @@ class RelationDiscoveryTest(TestCase):
 
         self.assertIn((RelationKind.CUSTOM_FIELD, "router"), relations)
 
+    def test_finds_generic_keys_from_the_model_metadata(self):
+        Prefix.objects.create(prefix="198.51.100.0/24", scope=self.device.site)
+
+        relations = {(r.kind, str(r.obj)) for r in discover_relations(self.device.site)}
+
+        self.assertIn((RelationKind.GENERIC, "198.51.100.0/24"), relations)
+
+    def test_finds_reverse_fields_without_an_accessor(self):
+        address = IPAddress.objects.get(address="192.0.2.1/24")
+        self.device.primary_ip4 = address
+        self.device.save()
+
+        relations = {(r.kind, r.label, str(r.obj)) for r in discover_relations(address)}
+
+        self.assertIn((RelationKind.REVERSE, "device (primary_ip4)", "router"), relations)
+
 
 class RedundantTopology:
     """core1 and core2 are roots; access is dual-homed to both; leaf hangs off access only."""
@@ -126,7 +147,30 @@ class ChangeImpactTest(RedundantTopology, TestCase):
         impact = Explorer().change_impact(self.leaf)
 
         self.assertEqual(impact.dependents, [])
-        self.assertEqual({item.asset.name for item in impact.dependencies}, {"access", "core1", "core2"})
+        self.assertEqual({item.asset.name for item in impact.dependencies if item.asset.model == "dcim.device"}, {"access", "core1", "core2"})
+
+    def test_a_device_depends_on_what_it_references(self):
+        impact = Explorer().change_impact(self.leaf, Limits(target_models=frozenset({"dcim.site", "dcim.devicetype", "dcim.manufacturer"})))
+
+        self.assertEqual({item.asset.name for item in impact.dependencies}, {"Site 1", "Device Type 1", "Manufacturer 1"})
+
+    def test_layer_filter_follows_only_those_layers(self):
+        site = self.core1.site
+
+        everything = Explorer().change_impact(site, Limits(target_models=frozenset({"dcim.device"})))
+        cabling_only = Explorer().change_impact(site, Limits(target_models=frozenset({"dcim.device"}), layers=frozenset({"physical"})))
+
+        self.assertEqual({item.asset.name for item in everything.dependents}, {"core1", "core2", "access", "leaf"})
+        self.assertEqual(cabling_only.dependents, [])
+
+    def test_components_of_an_impacted_device_are_part_of_it(self):
+        site = self.core1.site
+
+        listed = {item.asset.model for item in Explorer().change_impact(site).dependents}
+        asked = {item.asset.model for item in Explorer().change_impact(site, Limits(target_models=frozenset({"dcim.interface"}))).dependents}
+
+        self.assertNotIn("dcim.interface", listed)
+        self.assertEqual(asked, {"dcim.interface"})
 
     def test_impacted_asset_keeps_the_path_that_explains_it(self):
         leaf = next(item for item in Explorer().change_impact(self.core1).dependents if item.asset.name == "leaf")
@@ -291,6 +335,129 @@ class ImpactTabTest(RedundantTopology, TestCase):
         impact = response.context["impact"]
         self.assertEqual([item.asset.name for item in impact.dependents], ["access"])
         self.assertEqual({node["label"] for node in impact.visual["nodes"]}, {"core1", "access"})
+
+
+class ReferencesTest(TestCase):
+    """Every stored link is an edge: the holder depends on what it references."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.hub = make_device("hub", "router")
+        cls.spoke = make_device("spoke", "router")
+        cls.tag = Tag.objects.create(name="pci", slug="pci")
+        cls.spoke.tags.add(cls.tag)
+        device_type = ContentType.objects.get_for_model(Device)
+        field = CustomField.objects.create(name="wan_hub", type=CustomFieldTypeChoices.TYPE_OBJECT, related_object_type=device_type)
+        field.object_types.add(device_type)
+        cls.spoke.custom_field_data["wan_hub"] = cls.hub.pk
+        cls.spoke.save()
+        cls.prefix = Prefix.objects.create(prefix="198.51.100.0/24", scope=cls.hub.site)
+
+    def dependent_names(self, obj, model: str) -> set[str]:
+        return {item.asset.name for item in Explorer().change_impact(obj).dependents if item.asset.model == model}
+
+    def test_change_on_a_tag_impacts_the_tagged_objects(self):
+        self.assertEqual(self.dependent_names(self.tag, "dcim.device"), {"spoke"})
+
+    def test_change_on_a_device_type_impacts_its_devices(self):
+        self.assertEqual(self.dependent_names(self.hub.device_type, "dcim.device"), {"hub", "spoke"})
+
+    def test_object_custom_field_is_a_dependency(self):
+        self.assertEqual(self.dependent_names(self.hub, "dcim.device"), {"spoke"})
+
+    def test_generic_key_is_a_dependency(self):
+        self.assertEqual(self.dependent_names(self.hub.site, "ipam.prefix"), {"198.51.100.0/24"})
+
+    def test_excluded_models_stay_out(self):
+        JournalEntry = apps.get_model("extras.journalentry")
+        JournalEntry.objects.create(assigned_object=self.hub, comments="note")
+
+        self.assertEqual(self.dependent_names(self.hub, "extras.journalentry"), set())
+
+    def test_any_object_has_an_impact_tab(self):
+        self.add_permissions("ipam.view_prefix", "dcim.view_site")
+        url = reverse("ipam:prefix_impact", kwargs={"pk": self.prefix.pk})
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual({item.asset.name for item in response.context["impact"].dependencies}, {"Site 1"})
+
+    def test_explorer_accepts_any_object_as_source(self):
+        self.add_permissions("dcim.view_device", "dcim.view_site", "ipam.view_prefix")
+        url = reverse("plugins:netbox_blast_radius:explorer")
+
+        response = self.client.get(url, {"mode": "dependencies", "source": f"dcim.site:{self.hub.site.pk}", "target_types": "ipam.prefix"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item.asset.name for item in response.context["reach"].items], ["198.51.100.0/24"])
+
+    def test_api_rejects_an_unknown_layer(self):
+        self.add_permissions("dcim.view_device")
+        url = reverse("plugins-api:netbox_blast_radius-api:dependencies")
+
+        response = self.client.get(url, {"source": f"dcim.device:{self.hub.pk}", "layers": "bogus"})
+
+        self.assertEqual(response.status_code, 400)
+
+
+@skipUnless(apps.is_installed("netbox_custom_objects"), "needs the netbox-custom-objects plugin")
+class CustomObjectsTest(TestCase):
+    """An application custom object linked to a VM through each kind of object field."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from netbox_custom_objects.models import CustomObjectType, CustomObjectTypeField
+
+        cluster = Cluster.objects.create(name="cluster", type=ClusterType.objects.create(name="vSphere", slug="vsphere"))
+        cls.vms = {name: VirtualMachine.objects.create(name=name, cluster=cluster) for name in ("fk", "m2m", "generic", "generic-m2m")}
+        application_type = CustomObjectType.objects.create(name="application", slug="application", verbose_name="Application")
+        vm_type = ObjectType.objects.get_for_model(VirtualMachine)
+        CustomObjectTypeField.objects.create(custom_object_type=application_type, name="name", type="text", primary=True)
+        CustomObjectTypeField.objects.create(custom_object_type=application_type, name="host", type="object", related_object_type=vm_type)
+        CustomObjectTypeField.objects.create(custom_object_type=application_type, name="servers", type="multiobject", related_object_type=vm_type)
+        for name, field_type in (("frontend", "object"), ("backends", "multiobject")):
+            field = CustomObjectTypeField.objects.create(custom_object_type=application_type, name=name, type=field_type, is_polymorphic=True)
+            field.related_object_types.set([vm_type, ObjectType.objects.get_for_model(VLAN)])
+
+        cls.application_type = application_type
+        cls.model = application_type.get_model()
+        cls.application = cls.model.objects.create(name="erp", host=cls.vms["fk"], frontend=cls.vms["generic"])
+        cls.application.servers.set([cls.vms["m2m"]])
+        cls.application.backends.set([cls.vms["generic-m2m"]])
+
+    @classmethod
+    def tearDownClass(cls):
+        from netbox_custom_objects.models import CustomObjectType
+
+        # The rollback drops the table but leaves the generated model registered, so it is unregistered like a deleted type.
+        CustomObjectType.clear_model_cache(cls.application_type.pk, all_branches=True)
+        CustomObjectType.unregister_model(cls.model)
+        super().tearDownClass()
+
+    def test_change_on_each_linked_vm_impacts_the_application(self):
+        explorer = Explorer()
+        relations = {}
+        for name, vm in self.vms.items():
+            dependents = explorer.change_impact(vm, Limits(target_models=frozenset({self.model._meta.label_lower}))).dependents
+            relations[name] = [step.relation for item in dependents for step in item.path]
+
+        self.assertEqual(relations, {"fk": ["host"], "m2m": ["servers"], "generic": ["frontend"], "generic-m2m": ["backends"]})
+
+    def test_relations_tab_finds_each_kind_of_field_from_both_sides(self):
+        from_application = {str(r.obj) for r in discover_relations(self.application)}
+        to_application = {name: [r.kind for r in discover_relations(vm) if r.obj == self.application] for name, vm in self.vms.items()}
+
+        self.assertTrue(set(self.vms) <= from_application)
+        self.assertEqual(to_application, {
+            "fk": [RelationKind.REVERSE],
+            "m2m": [RelationKind.REVERSE],
+            "generic": [RelationKind.GENERIC],
+            "generic-m2m": [RelationKind.GENERIC],
+        })
+
+    def test_the_type_name_selects_custom_objects(self):
+        self.assertEqual(resolve_types(["application"]), {self.model._meta.label_lower})
 
 
 class ResolveTypesTest(TestCase):

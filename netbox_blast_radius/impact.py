@@ -5,15 +5,21 @@ from functools import cached_property
 from itertools import islice, pairwise
 
 import networkx as nx
+from dcim.models import Module, PortMapping, PortTemplateMapping
+from dcim.models.device_component_templates import ComponentTemplateModel
+from dcim.models.device_components import ComponentModel as DeviceComponent
 from django.apps import apps
 from django.db import models
+from virtualization.models.virtualmachines import ComponentModel as VirtualMachineComponent
 from vpn.choices import TunnelTerminationRoleChoices
 
-from .graph import Layer, build_graph, contacts_for, layer_edges, node_key, physical_graph
+from .graph import Layer, build_graph, contacts_for, describe, layer_edges, node_key, physical_graph
+from .references import add_references_layer
+from .relations import is_ignored
 from .simulation import find_roots, get_settings
 
-# Assets a user can pick as the starting point of a change; interfaces only exist in the graph when a
-# service (IP, tunnel, L2VPN, VLAN) uses them.
+# The assets of the curated layers: listed first, and offered in the explorer object lists. Every other
+# object is in the graph too, through the references layer.
 EXPLORABLE_MODELS = (
     "dcim.device", "dcim.interface", "circuits.circuit", "circuits.providernetwork", "dcim.powerpanel", "dcim.powerfeed",
     "virtualization.cluster", "virtualization.virtualmachine", "virtualization.vminterface",
@@ -30,16 +36,55 @@ TYPE_ALIASES = {
 }
 
 
+# Records that are part of another object: an interface or a module of its device, an interface template of its device type.
+PARTS: tuple[tuple[tuple[type[models.Model], ...], tuple[str, ...]], ...] = (
+    ((DeviceComponent, Module, PortMapping), ("dcim.device",)),
+    ((VirtualMachineComponent,), ("virtualization.virtualmachine",)),
+    ((ComponentTemplateModel, PortTemplateMapping), ("dcim.devicetype", "dcim.moduletype")),
+)
+
+# Layers a search can follow; the context layer only says who to notify.
+SEARCH_LAYERS = (Layer.PHYSICAL, Layer.POWER, Layer.VIRTUALIZATION, Layer.SERVICES, Layer.REFERENCES)
+
+
+def type_names() -> dict[str, str]:
+    """Every name of every model: `vpn.tunnel`, `tunnel`, an alias, or the name of a custom object type."""
+    installed = [model for model in apps.get_models() if not is_ignored(model)]
+    names: dict[str, str] = {model._meta.label_lower: model._meta.label_lower for model in installed}
+    for attribute in ("model_name", "verbose_name"):
+        candidates: dict[str, set[str]] = defaultdict(set)
+        for model in installed:
+            candidates[str(getattr(model._meta, attribute)).lower().replace(" ", "")].add(model._meta.label_lower)
+        # A short name shared by two models (two `group` models) is ambiguous, so only the label works.
+        names |= {name: labels.pop() for name, labels in candidates.items() if len(labels) == 1 and name not in names}
+    return names | TYPE_ALIASES
+
+
 def resolve_types(names) -> frozenset[str]:
-    """Model labels from `vpn.tunnel` or from the short name `tunnel`; an unknown name is an error."""
-    by_short_name = {label.split(".")[1]: label for label in EXPLORABLE_MODELS} | TYPE_ALIASES
+    """Model labels from `vpn.tunnel`, from the short name `tunnel` or from an alias; an unknown name is an error."""
+    known = type_names()
     labels = set()
     for name in (name.strip().lower() for name in names if name.strip()):
-        label = name if name in EXPLORABLE_MODELS else by_short_name.get(name)
-        if label is None:
-            raise ValueError(f"unknown type {name!r}, use one of: {', '.join(sorted(by_short_name))}")
-        labels.add(label)
+        if name not in known:
+            raise ValueError(f"unknown type {name!r}, use a model label such as vpn.tunnel or a model name such as tunnel")
+        labels.add(known[name])
     return frozenset(labels)
+
+
+def resolve_layers(names) -> frozenset[str]:
+    """Layer values from `references` or `physical`; an unknown name is an error."""
+    known = {layer.value for layer in SEARCH_LAYERS}
+    layers = frozenset(name.strip().lower() for name in names if name.strip())
+    if unknown := layers - known:
+        raise ValueError(f"unknown layer {', '.join(sorted(unknown))}, use: {', '.join(sorted(known))}")
+    return layers
+
+
+def model_order(model: str) -> tuple[int, int, str]:
+    """The curated assets first, in their usual order, then every other type by name."""
+    if model in EXPLORABLE_MODELS:
+        return 0, EXPLORABLE_MODELS.index(model), ""
+    return 1, 0, group_title(model)
 
 
 def group_title(model: str) -> str:
@@ -62,7 +107,16 @@ def dependency_graph(graph: nx.MultiDiGraph) -> nx.DiGraph:
         for supplier, dependent, data in layer_edges(graph, layer):
             _depend(dependencies, graph, supplier, dependent, data)
     _link_tunnel_ends(graph, dependencies)
+    _add_references(graph, dependencies)
     return dependencies
+
+
+def _add_references(graph: nx.MultiDiGraph, dependencies: nx.DiGraph) -> None:
+    """A reference says "the holder depends on what it references", unless a curated layer already links both objects."""
+    curated = {frozenset(pair) for pair in dependencies.edges}
+    for target, holder, data in layer_edges(graph, Layer.REFERENCES):
+        if frozenset((target, holder)) not in curated:
+            _depend(dependencies, graph, target, holder, data)
 
 
 def _depend(dependencies: nx.DiGraph, graph: nx.MultiDiGraph, supplier: str, dependent: str, data: dict) -> None:
@@ -172,18 +226,18 @@ def group_assets(items: list[ImpactedAsset]) -> list[tuple[str, list[ImpactedAss
         by_model[item.asset.model].append(item)
     return [
         (group_title(model), sorted(by_model[model], key=lambda item: (item.hops, item.asset.name)))
-        for model in EXPLORABLE_MODELS
-        if by_model.get(model)
+        for model in sorted(by_model, key=model_order)
     ]
 
 
 @dataclass(frozen=True)
 class Limits:
-    """Optional bounds of a search: no depth, no result count and no type means everything."""
+    """Optional bounds of a search: no depth, no result count, no type and no layer means everything."""
 
     max_depth: int | None = None
     max_results: int | None = None
     target_models: frozenset[str] = frozenset()
+    layers: frozenset[str] = frozenset()
 
     def apply(self, items: list["ImpactedAsset"]) -> tuple[list["ImpactedAsset"], bool]:
         """Keep the closest results first; tell whether some were cut."""
@@ -257,35 +311,49 @@ class Explorer:
     """Built once per request: the NetBox graph and its dependency orientation."""
 
     def __init__(self, graph: nx.MultiDiGraph | None = None):
-        self.graph = graph if graph is not None else build_graph()
+        if graph is None:
+            graph = build_graph()
+            add_references_layer(graph, get_settings().reference_excluded_models)
+        self.graph = graph
         self.dependencies = dependency_graph(self.graph)
 
     @cached_property
     def linked(self) -> nx.Graph:
-        """Every link but the context ones, without direction: what Infrahub calls exposure."""
-        return self._undirected(with_context=False)
+        """The curated links without direction: what Infrahub calls exposure."""
+        return self._undirected({Layer.PHYSICAL, Layer.POWER, Layer.VIRTUALIZATION, Layer.SERVICES})
+
+    @cached_property
+    def referenced(self) -> nx.Graph:
+        """The curated links and the references: a shared tag or device type links many objects, so it comes after."""
+        return self._undirected(set(SEARCH_LAYERS))
 
     @cached_property
     def everything(self) -> nx.Graph:
         """Every link, context included: a shared site or contact links almost everything, so it comes last."""
-        return self._undirected(with_context=True)
+        return self._undirected(set(Layer))
 
-    def _undirected(self, with_context: bool) -> nx.Graph:
+    def _undirected(self, layers: set[Layer]) -> nx.Graph:
+        values = {layer.value for layer in layers}
         linked = nx.Graph()
         linked.add_nodes_from(self.graph.nodes(data=True))
         for u, v, data in self.graph.edges(data=True):
-            if with_context or data["layer"] != Layer.CONTEXT.value:
+            # The references come last in the graph, so a curated edge between the same objects keeps its label.
+            if data["layer"] in values and not linked.has_edge(u, v):
                 linked.add_edge(u, v, layer=data["layer"], relation=data["relation"], label=data.get("label", ""))
         return linked
 
+    def types(self) -> list[str]:
+        """The types of every object in the dependency graph, for a type filter."""
+        return sorted({data["model"] for _, data in self.dependencies.nodes(data=True)}, key=model_order)
+
     def asset(self, key: str) -> Asset:
+        describe(self.graph, [key])
         data = self.graph.nodes[key]
         name = data["name"]
-        # Interfaces read better with their device: `dmi01-akron-rtr01 Tunnel0`.
-        if data["model"] in ("dcim.interface", "virtualization.vminterface"):
-            parents = [p for p in self.graph.predecessors(key) if self.graph.nodes[p]["model"] in ("dcim.device", "virtualization.virtualmachine")]
-            if parents:
-                name = f"{self.graph.nodes[parents[0]]['name']} {name}"
+        # Components read better with their device: `dmi01-akron-rtr01 Tunnel0`.
+        if parent := self.parent(key):
+            describe(self.graph, [parent])
+            name = f"{self.graph.nodes[parent]['name']} {name}"
         return Asset(key, data["model"], str(data["verbose_name"]), name, data["url"], data.get("site", ""))
 
     def resolve(self, key: str) -> models.Model:
@@ -300,16 +368,25 @@ class Explorer:
         """Every explorable asset, grouped by model, for a select field."""
         by_model: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for key, data in self.dependencies.nodes(data=True):
-            by_model[data["model"]].append((key, self.asset(key).name))
+            if data["model"] in EXPLORABLE_MODELS:
+                by_model[data["model"]].append((key, self.asset(key).name))
         return [
             (group_title(model), sorted(by_model[model], key=lambda choice: choice[1]))
             for model in EXPLORABLE_MODELS
             if by_model.get(model)
         ]
 
+    def parent(self, key: str) -> str | None:
+        """The object that a component, a module, a port mapping or a component template is part of."""
+        model = apps.get_model(self.graph.nodes[key]["model"])
+        for bases, owners in PARTS:
+            if issubclass(model, bases):
+                return next((p for p in self.graph.predecessors(key) if self.graph.nodes[p]["model"] in owners), None)
+        return None
+
     def own_components(self, key: str) -> set[str]:
-        """The source's own interfaces are part of the source: they stay in the paths, not in the results."""
-        return {child for child in self.graph.successors(key) if self.graph.nodes[child]["model"] in ("dcim.interface", "virtualization.vminterface")}
+        """The parts of the source (interfaces, ports, templates) are the source: they stay in the paths, not in the results."""
+        return {child for child in self.graph.successors(key) if self.parent(child) == key}
 
     def _edge(self, graph: nx.Graph, previous: str, current: str) -> dict:
         """The edge between two steps of a path, whichever way it points."""
@@ -322,22 +399,26 @@ class Explorer:
             for edge in (self._edge(graph, previous, current),)
         )
 
-    def _search_graph(self, direction: Direction) -> nx.Graph:
-        if direction == Direction.UPSTREAM:
-            return self.dependencies.reverse(copy=False)
-        if direction == Direction.ANY:
-            return self.linked
-        return self.dependencies
+    def _search_graph(self, direction: Direction, layers: frozenset[str]) -> nx.Graph:
+        base = self.referenced if direction == Direction.ANY else self.dependencies
+        graph = nx.subgraph_view(base, filter_edge=lambda u, v: base.edges[u, v]["layer"] in layers) if layers else base
+        return graph.reverse(copy=False) if direction == Direction.UPSTREAM else graph
 
-    def _reach(self, key: str, direction: Direction, target_models: frozenset[str], max_hops: int | None) -> list[ImpactedAsset]:
-        graph = self._search_graph(direction)
-        paths = nx.single_source_shortest_path(graph, key, cutoff=max_hops)
+    def _reach(self, key: str, direction: Direction, limits: Limits) -> list[ImpactedAsset]:
+        graph = self._search_graph(direction, limits.layers)
+        paths = nx.single_source_shortest_path(graph, key, cutoff=limits.max_depth)
         skipped = {key} | self.own_components(key)
-        items = [
-            ImpactedAsset(self.asset(target), len(path) - 1, self._steps(path, graph), tuple(path))
-            for target, path in paths.items()
-            if target not in skipped and (not target_models or self.graph.nodes[target]["model"] in target_models)
-        ]
+        found = {
+            target: path for target, path in paths.items()
+            if target not in skipped and (not limits.target_models or self.graph.nodes[target]["model"] in limits.target_models)
+        }
+        # A component is part of its device: it is listed only when its device is not, unless its type was asked for.
+        found = {
+            target: path for target, path in found.items()
+            if self.graph.nodes[target]["model"] in limits.target_models or self.parent(target) not in found
+        }
+        describe(self.graph, {step for path in found.values() for step in path})
+        items = [ImpactedAsset(self.asset(target), len(path) - 1, self._steps(path, graph), tuple(path)) for target, path in found.items()]
         return sorted(items, key=lambda item: (item.hops, item.asset.name))
 
     def _require(self, obj: models.Model) -> str:
@@ -348,7 +429,7 @@ class Explorer:
 
     def dependencies_of(self, obj: models.Model, direction: Direction = Direction.DOWNSTREAM, limits: Limits = NO_LIMITS) -> Reach:
         key = self._require(obj)
-        items, truncated = limits.apply(self._reach(key, direction, limits.target_models, limits.max_depth))
+        items, truncated = limits.apply(self._reach(key, direction, limits))
         reach = Reach(self.asset(key), direction, items, truncated)
         reach.visual = self.visual(key, {item.asset.key: "target" for item in items}, [item.keys for item in items])
         return reach
@@ -356,8 +437,8 @@ class Explorer:
     def change_impact(self, obj: models.Model, limits: Limits = NO_LIMITS) -> ChangeImpact:
         """What a change on the object impacts and what it depends on, within the limits, closest first."""
         key = self._require(obj)
-        dependents, dependents_truncated = limits.apply(self._reach(key, Direction.DOWNSTREAM, limits.target_models, limits.max_depth))
-        dependencies, dependencies_truncated = limits.apply(self._reach(key, Direction.UPSTREAM, limits.target_models, limits.max_depth))
+        dependents, dependents_truncated = limits.apply(self._reach(key, Direction.DOWNSTREAM, limits))
+        dependencies, dependencies_truncated = limits.apply(self._reach(key, Direction.UPSTREAM, limits))
         notified = {key} | {item.asset.key for item in dependents if item.asset.model != "ipam.ipaddress"}
         contacts = sorted(
             ((self.asset(contact), reason) for contact, reason in contacts_for(self.graph, notified).items()),
@@ -369,17 +450,19 @@ class Explorer:
         return impact
 
     def paths_between(self, a: models.Model, b: models.Model, max_hops: int = 10, max_paths: int = 10, shortest_only: bool = True) -> Connection:
-        """How two objects are linked: a dependency in one direction first, else any link, else a shared context."""
+        """How two objects are linked: a dependency in one direction first, else a curated link, else a reference, else a shared context."""
         key_a, key_b = node_key(a), node_key(b)
         searches = [
             ("depends", self.dependencies, key_a, key_b),
             ("depends", self.dependencies, key_b, key_a),
             ("linked", self.linked, key_a, key_b),
+            ("linked", self.referenced, key_a, key_b),
             ("linked", self.everything, key_a, key_b),
         ]
         for kind, graph, source, target in searches:
             paths = self._simple_paths(graph, source, target, max_hops, max_paths, shortest_only)
             if paths:
+                describe(self.graph, {key for path in paths for key in path})
                 visual = self.visual(source, {target: "target"}, paths)
                 return Connection(kind, self.asset(source), self.asset(target), tuple(self._steps(path, graph) for path in paths), tuple(map(tuple, paths)), visual)
         return Connection("none", None, None, (), (), {})
@@ -405,6 +488,7 @@ class Explorer:
         own = self.own_components(source)
         on_path = {key for path in paths for key in path} - own
         keys = {key for key in on_path | set(roles) if self.graph.nodes[key]["model"] != "ipam.ipaddress" or roles.get(key) == "target"}
+        describe(self.graph, keys | {source})
         states = {key: "path" for key in keys} | {key: role for key, role in roles.items() if key in keys} | {source: "source"}
 
         edges: dict[tuple[str, str], dict] = {}
@@ -418,7 +502,8 @@ class Explorer:
                     data = self.dependencies.get_edge_data(previous, current) if forward else self.dependencies.get_edge_data(current, previous)
                     u, v = (u, v) if forward else (v, u)
                 else:
-                    data = self._edge(self.linked if self.linked.has_edge(previous, current) else self.everything, previous, current)
+                    graph = next(graph for graph in (self.linked, self.referenced, self.everything) if graph.has_edge(previous, current))
+                    data = self._edge(graph, previous, current)
                 edges.setdefault((u, v), data)
         return {
             "nodes": [

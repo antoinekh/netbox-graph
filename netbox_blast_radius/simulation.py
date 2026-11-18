@@ -47,6 +47,7 @@ class Settings:
     root_provider_networks: bool
     root_circuit_types: tuple[str, ...]
     role_tiers: tuple[str, ...]
+    reference_excluded_models: frozenset[str]
 
 
 def get_settings() -> Settings:
@@ -55,6 +56,7 @@ def get_settings() -> Settings:
         root_provider_networks=get_plugin_config(PLUGIN_NAME, "root_provider_networks"),
         root_circuit_types=tuple(get_plugin_config(PLUGIN_NAME, "root_circuit_types")),
         role_tiers=tuple(get_plugin_config(PLUGIN_NAME, "role_tiers")),
+        reference_excluded_models=frozenset(get_plugin_config(PLUGIN_NAME, "reference_excluded_models")),
     )
 
 
@@ -371,7 +373,7 @@ def impacted_subgraph(graph: nx.MultiDiGraph, report: ImpactReport) -> dict:
     def visual_owner(key: str) -> str:
         # Interfaces are drawn as their device or VM, so a tunnel links straight to the routers.
         if graph.nodes[key]["model"] in ("dcim.interface", "virtualization.vminterface"):
-            return next(iter(graph.predecessors(key)))
+            return next(p for p in graph.predecessors(key) if graph.nodes[p]["model"] in ("dcim.device", "virtualization.virtualmachine"))
         return key
 
     def draws(key: str) -> bool:
@@ -383,7 +385,8 @@ def impacted_subgraph(graph: nx.MultiDiGraph, report: ImpactReport) -> dict:
     nodes = {key: state for key, state in states.items() if draws(key)}
     edges: set[tuple[str, str, str]] = set()
     for u, v, data in graph.edges(data=True):
-        if data["layer"] == Layer.CONTEXT.value:
+        # The drawing shows how a failure spreads, which only the curated layers model.
+        if data["layer"] in (Layer.CONTEXT.value, Layer.REFERENCES.value):
             continue
         a, b = visual_owner(u), visual_owner(v)
         if a != b and a in nodes and b in nodes:

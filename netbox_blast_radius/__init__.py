@@ -18,6 +18,8 @@ class BlastRadiusConfig(PluginConfig):
         "root_circuit_types": ["internet"],
         # Fallback for a site that reaches no root: its devices of the first role found in this list become roots.
         "role_tiers": ["core-switch", "router", "distribution-switch", "tor-switch", "access-switch"],
+        # Models left out of the references layer: a journal entry or a picture is about an object, not a dependent of it.
+        "reference_excluded_models": ["extras.journalentry", "extras.imageattachment"],
     }
 
 

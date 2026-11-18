@@ -1,19 +1,14 @@
 from dataclasses import dataclass
 
-from circuits.models import Circuit, ProviderNetwork
-from dcim.models import Cable, Device, Interface, PowerFeed, PowerPanel, Site
 from django.apps import apps
 from django.contrib.auth.mixins import PermissionRequiredMixin
+from django.db import models
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils.http import urlencode
 from django.views.generic import View
-from ipam.models import VLAN, IPAddress
 from netbox.views import generic
-from tenancy.models import Contact
 from utilities.views import ViewTab, get_default_template, register_model_view
-from virtualization.models import Cluster, VirtualMachine, VMInterface
-from vpn.models import L2VPN, Tunnel
 
 from .forms import WHAT_IF_FIELDS, DependenciesForm, LimitsForm, PathForm, WhatIfForm
 from .graph import node_key
@@ -27,7 +22,7 @@ from .permissions import (
     visible_report,
     visible_spofs,
 )
-from .relations import EdgeClass, Relation, discover_relations
+from .relations import EdgeClass, Relation, discover_relations, is_ignored
 from .simulation import ImpactReport, SinglePointOfFailure, simulate_failure, single_points_of_failure
 
 RELATIONS_SHOWN_PER_GROUP = 25
@@ -89,7 +84,7 @@ class ImpactView(generic.ObjectView):
 
     def get_extra_context(self, request, instance):
         explorer = Explorer()
-        form = LimitsForm(request.GET or None)
+        form = LimitsForm(request.GET or None, types=explorer.types())
         limits = form.limits() if form.is_valid() else NO_LIMITS
         context = {"base_template": get_default_template(instance), "limits_form": form}
         if explorer.contains(instance):
@@ -99,7 +94,12 @@ class ImpactView(generic.ObjectView):
         return context
 
 
-IMPACT_MODELS = (Device, Interface, Circuit, ProviderNetwork, PowerPanel, PowerFeed, Cluster, VirtualMachine, VMInterface, Tunnel, L2VPN, VLAN, IPAddress)
+def tab_models() -> list[type[models.Model]]:
+    """Every NetBox and plugin model with a page; a tab without a URL route is skipped, and custom objects route their own tabs."""
+    return [
+        model for model in apps.get_models()
+        if hasattr(model, "get_absolute_url") and not is_ignored(model) and model._meta.app_label != "netbox_custom_objects"
+    ]
 
 
 def register_tab(view: type, model: type, name: str, label: str, weight: int) -> None:
@@ -115,7 +115,7 @@ def register_tab(view: type, model: type, name: str, label: str, weight: int) ->
     register_model_view(model, name, path=name)(view_class)
 
 
-for impact_model in IMPACT_MODELS:
+for impact_model in tab_models():
     register_tab(ImpactView, impact_model, "impact", "Impact", 3000)
 
 
@@ -158,9 +158,7 @@ class DependenciesView(generic.ObjectView):
         }
 
 
-DEPENDENCY_MODELS = (Device, Interface, Cable, PowerFeed, PowerPanel, Site, Circuit, Cluster, VirtualMachine, Tunnel, L2VPN, VLAN, IPAddress, Contact)
-
-for dependency_model in DEPENDENCY_MODELS:
+for dependency_model in tab_models():
     register_tab(DependenciesView, dependency_model, "dependencies", "Dependencies", 3010)
 
 
@@ -223,9 +221,15 @@ class ExplorerView(PermissionRequiredMixin, View):
 
     def get(self, request):
         explorer = Explorer()
-        allowed = viewable_keys(request.user, explorer.dependencies.nodes)
-        objects = [(group, [(key, label) for key, label in items if key in allowed]) for group, items in explorer.choices()]
+        choices = explorer.choices()
+        offered = {key for _, items in choices for key, _ in items}
+        # Any object can be a source, from its Impact tab or the URL; the lists only offer the curated assets.
+        selected = [request.GET[name] for name in ("source", "destination") if request.GET.get(name, "") in explorer.dependencies]
+        allowed = viewable_keys(request.user, [*offered, *selected])
+        objects = [(group, [(key, label) for key, label in items if key in allowed]) for group, items in choices]
         objects = [(group, items) for group, items in objects if items]
+        if extra := [(key, explorer.asset(key).name) for key in dict.fromkeys(selected) if key in allowed and key not in offered]:
+            objects.insert(0, ("Selected", extra))
         mode = "path" if request.GET.get("mode") == "path" else "dependencies"
         data = request.GET if "source" in request.GET else None
         context = {"mode": mode}
@@ -242,7 +246,7 @@ class ExplorerView(PermissionRequiredMixin, View):
                 )
                 context.update({"connection": visible_connection(connection, request.user), "path_legend": PATH_LEGEND})
         else:
-            form = DependenciesForm(data, objects=objects)
+            form = DependenciesForm(data, objects=objects, types=explorer.types())
             if form.is_valid():
                 direction = Direction(form.cleaned_data["direction"] or Direction.DOWNSTREAM)
                 reach = explorer.dependencies_of(explorer.resolve(form.cleaned_data["source"]), direction, form.limits())

@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -6,8 +7,10 @@ import networkx as nx
 from circuits.models import Circuit, CircuitTermination, ProviderNetwork
 from dcim.models import CablePath, Device, PowerFeed, PowerOutlet, PowerPanel, PowerPort, Site
 from dcim.utils import decompile_path_node
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
+from django.urls import NoReverseMatch
 from ipam.models import VLAN, IPAddress
 from tenancy.models import ContactAssignment
 from virtualization.models import VirtualMachine
@@ -21,6 +24,7 @@ class Layer(str, Enum):
     POWER = "power"
     VIRTUALIZATION = "virtualization"
     SERVICES = "services"
+    REFERENCES = "references"
     CONTEXT = "context"
 
 
@@ -41,6 +45,37 @@ def add_node(graph: nx.MultiDiGraph, obj: models.Model, **attrs) -> str:
             **attrs,
         )
     return key
+
+
+def add_key_node(graph: nx.MultiDiGraph, key: str) -> str:
+    """A node known only by its key; `describe` loads its name and URL when it is shown."""
+    if key not in graph:
+        label, pk = key.split(":")
+        graph.add_node(key, model=label, pk=int(pk), verbose_name=str(apps.get_model(label)._meta.verbose_name))
+    return key
+
+
+def describe(graph: nx.MultiDiGraph, keys: Iterable[str]) -> None:
+    """Load the name and URL of the given nodes that lack them, with one query per model."""
+    pending: dict[str, list[int]] = defaultdict(list)
+    for key in keys:
+        if "name" not in graph.nodes[key]:
+            pending[graph.nodes[key]["model"]].append(graph.nodes[key]["pk"])
+    for label, pks in pending.items():
+        for obj in apps.get_model(label)._default_manager.filter(pk__in=pks):
+            graph.nodes[node_key(obj)].update(name=str(obj), url=_url(obj))
+        # A generic key or a custom field can point to an object that no longer exists.
+        for pk in pks:
+            graph.nodes[f"{label}:{pk}"].setdefault("name", f"{label}:{pk} (missing)")
+            graph.nodes[f"{label}:{pk}"].setdefault("url", "")
+
+
+def _url(obj: models.Model) -> str:
+    # Component templates and some link records have no page of their own.
+    try:
+        return obj.get_absolute_url()
+    except (AttributeError, NoReverseMatch):
+        return ""
 
 
 def add_edge(graph: nx.MultiDiGraph, supplier: str, dependent: str, layer: Layer, relation: str, **attrs) -> None:

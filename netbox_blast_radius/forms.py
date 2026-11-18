@@ -1,9 +1,12 @@
+from collections import defaultdict
+
 from circuits.models import Circuit
 from dcim.models import Cable, Device, PowerFeed, PowerPanel
 from django import forms
+from django.apps import apps
 from utilities.forms.fields import DynamicModelMultipleChoiceField
 
-from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, Limits, group_title
+from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, SEARCH_LAYERS, Limits, group_title
 
 # Form field that selects each model, used to link a single point of failure to its simulation.
 WHAT_IF_FIELDS = {
@@ -15,29 +18,41 @@ WHAT_IF_FIELDS = {
 }
 
 
+def type_choices(types: list[str]) -> list[tuple[str, list[tuple[str, str]]]]:
+    """The curated assets first, then every other type under its app."""
+    by_app: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for model in types:
+        group = "Assets" if model in EXPLORABLE_MODELS else str(apps.get_app_config(model.split(".")[0]).verbose_name)
+        by_app[group].append((model, group_title(model)))
+    assets = by_app.pop("Assets", [])
+    return [("Assets", assets), *sorted(by_app.items())] if assets else sorted(by_app.items())
+
+
 class LimitsForm(forms.Form):
-    """Target types, max depth and max results; an empty field means no limit."""
+    """Target types, layers, max depth and max results; an empty field means no limit."""
 
     target_types = forms.MultipleChoiceField(required=False, label="Target types")
+    layers = forms.MultipleChoiceField(required=False, choices=[(layer.value, layer.value.title()) for layer in SEARCH_LAYERS])
     max_depth = forms.IntegerField(required=False, min_value=1)
     max_results = forms.IntegerField(required=False, min_value=1)
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, types: list[str], **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["target_types"].choices = [(model, group_title(model)) for model in EXPLORABLE_MODELS]
+        self.fields["target_types"].choices = type_choices(types)
 
     def limits(self) -> Limits:
         return Limits(
             max_depth=self.cleaned_data["max_depth"],
             max_results=self.cleaned_data["max_results"],
             target_models=frozenset(self.cleaned_data["target_types"]),
+            layers=frozenset(self.cleaned_data["layers"]),
         )
 
 
 class DependenciesForm(LimitsForm):
     source = forms.ChoiceField()
     direction = forms.ChoiceField(required=False, choices=[(direction.value, label) for direction, label in DIRECTION_LABELS.items()])
-    field_order = ("source", "target_types", "direction", "max_depth", "max_results")
+    field_order = ("source", "target_types", "direction", "layers", "max_depth", "max_results")
 
     def __init__(self, *args, objects: list, **kwargs):
         super().__init__(*args, **kwargs)

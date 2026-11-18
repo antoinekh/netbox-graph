@@ -6,11 +6,15 @@
     <div class="card">
       <div class="card-body">
         <div class="row g-2 align-items-end">
-          <div class="col-12 col-lg-5">
+          <div class="col-12 col-lg-4">
             <label class="form-label" for="{{ limits_form.target_types.id_for_label }}">{{ limits_form.target_types.label }}</label>
             {{ limits_form.target_types }}
           </div>
-          <div class="col-6 col-lg-2">
+          <div class="col-12 col-lg-2">
+            <label class="form-label" for="{{ limits_form.layers.id_for_label }}">{{ limits_form.layers.label }}</label>
+            {{ limits_form.layers }}
+          </div>
+          <div class="col-6 col-lg-1">
             <label class="form-label" for="{{ limits_form.max_depth.id_for_label }}">Max depth</label>
             <input type="number" min="1" name="max_depth" id="{{ limits_form.max_depth.id_for_label }}" class="form-control" placeholder="no limit" value="{{ limits_form.max_depth.value|default_if_none:'' }}">
           </div>
