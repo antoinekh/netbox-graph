@@ -297,11 +297,6 @@ class Connection:
     visual: dict
 
     @property
-    def steps(self) -> tuple[PathStep, ...]:
-        """The first (shortest) path."""
-        return self.paths[0] if self.paths else ()
-
-    @property
     def rows(self) -> list[tuple[tuple[PathStep, ...], tuple[str, ...]]]:
         return list(zip(self.paths, self.keys, strict=True))
 
