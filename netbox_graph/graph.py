@@ -263,6 +263,15 @@ def _parent_key(interface: models.Model) -> str:
     return f"dcim.device:{interface.device_id}"
 
 
+INTERFACE_MODELS = ("dcim.interface", "virtualization.vminterface")
+INTERFACE_OWNER_MODELS = ("dcim.device", "virtualization.virtualmachine")
+
+
+def interface_owner(graph: nx.MultiDiGraph, key: str) -> str:
+    """The device or VM of an interface; other layers add more predecessors, so the model tells them apart."""
+    return next(p for p in graph.predecessors(key) if graph.nodes[p]["model"] in INTERFACE_OWNER_MODELS)
+
+
 def _add_interface(graph: nx.MultiDiGraph, interface: models.Model) -> str:
     key = add_node(graph, interface)
     if not graph.has_edge(_parent_key(interface), key):

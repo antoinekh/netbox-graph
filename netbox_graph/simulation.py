@@ -9,7 +9,17 @@ from django.db import models
 from netbox.plugins import get_plugin_config
 from vpn.choices import TunnelTerminationRoleChoices
 
-from .graph import Layer, build_graph, contacts_for, layer_edges, node_key, physical_graph
+from .graph import (
+    INTERFACE_MODELS,
+    INTERFACE_OWNER_MODELS,
+    Layer,
+    build_graph,
+    contacts_for,
+    interface_owner,
+    layer_edges,
+    node_key,
+    physical_graph,
+)
 
 PLUGIN_NAME = "netbox_graph"
 
@@ -308,7 +318,7 @@ class Simulation:
     def services_loss(self) -> None:
         # Interfaces go down with their device or VM; VLANs go down when every interface that carries them is down.
         for parent, interface, data in list(layer_edges(self.graph, Layer.SERVICES)):
-            if data["relation"] in ("dcim.interface", "virtualization.vminterface") and self.is_down(parent):
+            if data["relation"] in INTERFACE_MODELS and self.is_down(parent):
                 self.add(interface, State.DOWN, f"{self.name(parent)} is down")
 
         carriers: dict[str, list[str]] = defaultdict(list)
@@ -336,10 +346,9 @@ class Simulation:
         data = self.graph.nodes[key]
         if data["model"] == "ipam.vlan":
             return f"{data['name']} at {data['site']}"
-        if data["model"] not in ("dcim.interface", "virtualization.vminterface"):
+        if data["model"] not in INTERFACE_MODELS:
             return data["name"]
-        parent = next(iter(self.graph.predecessors(key)))
-        return f"{self.name(parent)} {data['name']}"
+        return f"{self.name(interface_owner(self.graph, key))} {data['name']}"
 
     def tunnel_loss(self, tunnel: str, ends: list[tuple[str, dict]]) -> None:
         by_role: dict[str, list[str]] = defaultdict(list)
@@ -402,7 +411,7 @@ def _drawn_owners(graph: nx.MultiDiGraph, key: str, nodes: dict[str, str]) -> li
         return [key]
     if graph.nodes[key]["model"] == "dcim.site":
         return [device for _, device, data in graph.out_edges(key, data=True) if data["layer"] == Layer.CONTEXT.value and device in nodes]
-    owners = [p for p in graph.predecessors(key) if graph.nodes[p]["model"] in ("dcim.device", "virtualization.virtualmachine") and p in nodes]
+    owners = [p for p in graph.predecessors(key) if graph.nodes[p]["model"] in INTERFACE_OWNER_MODELS and p in nodes]
     return owners[:1]
 
 
@@ -421,9 +430,7 @@ def impacted_subgraph(graph: nx.MultiDiGraph, report: ImpactReport) -> dict:
 
     def visual_owner(key: str) -> str:
         # Interfaces are drawn as their device or VM, so a tunnel links straight to the routers.
-        if graph.nodes[key]["model"] in ("dcim.interface", "virtualization.vminterface"):
-            return next(p for p in graph.predecessors(key) if graph.nodes[p]["model"] in ("dcim.device", "virtualization.virtualmachine"))
-        return key
+        return interface_owner(graph, key) if graph.nodes[key]["model"] in INTERFACE_MODELS else key
 
     def draws(key: str) -> bool:
         # A power feed with nothing plugged in only clutters the drawing.
