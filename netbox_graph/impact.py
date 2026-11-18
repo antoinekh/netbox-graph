@@ -94,12 +94,17 @@ def model_order(model: str) -> tuple[int, int, str]:
     return 1, 0, group_title(model)
 
 
+def capitalize(text: str) -> str:
+    """Upper-case the first letter only, so `IP addresses` keeps its acronym."""
+    text = str(text)
+    return text[:1].upper() + text[1:]
+
+
 def group_title(model: str) -> str:
     # Device and VM interfaces share the verbose name "interfaces".
     if model == "virtualization.vminterface":
         return "VM interfaces"
-    title = str(apps.get_model(model)._meta.verbose_name_plural)
-    return title[:1].upper() + title[1:]
+    return capitalize(apps.get_model(model)._meta.verbose_name_plural)
 
 
 #

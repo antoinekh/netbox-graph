@@ -15,7 +15,19 @@ from utilities.views import ViewTab, get_default_template, register_model_view
 from .cache import GRAPH
 from .forms import DependenciesForm, LimitsForm, PathForm, WhatIfForm, viewable_objects
 from .graph import node_key
-from .impact import DIRECTION_LABELS, NO_LIMITS, Asset, Connection, Direction, Explorer, ImpactedAsset, Limits, max_results_from
+from .impact import (
+    DIRECTION_LABELS,
+    NO_LIMITS,
+    Asset,
+    Connection,
+    Direction,
+    Explorer,
+    ImpactedAsset,
+    Limits,
+    capitalize,
+    group_title,
+    max_results_from,
+)
 from .jobs import SinglePointsOfFailureJob, latest_result, next_run, pending_run
 from .permissions import (
     visible_change_impact,
@@ -37,16 +49,10 @@ class ResultGroup:
     items: list
 
 
-def capitalize(text: str) -> str:
-    """Upper-case the first letter only, so `IP addresses` keeps its acronym."""
-    text = str(text)
-    return text[:1].upper() + text[1:]
-
-
 def report_sections(report: ImpactReport) -> list[tuple[str, list[ResultGroup]]]:
     """Impacted objects as (layer title, groups) pairs, ready for the template."""
     return [
-        (layer.value.title(), [ResultGroup(capitalize(apps.get_model(model)._meta.verbose_name_plural), items) for model, items in groups.items()])
+        (layer.value.title(), [ResultGroup(group_title(model), items) for model, items in groups.items()])
         for layer, groups in report.groups().items()
     ]
 
