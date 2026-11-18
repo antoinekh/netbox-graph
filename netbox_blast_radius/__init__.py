@@ -22,6 +22,10 @@ class BlastRadiusConfig(PluginConfig):
         "reference_excluded_models": ["extras.journalentry", "extras.imageattachment"],
         # Results kept when a page, the API or the command gives no max results; 0 there means no limit.
         "default_max_results": 200,
+        # The graph is built once per process and updated from the change log; it is built again after this many
+        # seconds (to catch changes that are not logged, such as a shell script) or after this many changes at once.
+        "graph_max_age": 3600,
+        "graph_max_changes": 500,
     }
 
 

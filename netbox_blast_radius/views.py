@@ -10,6 +10,7 @@ from django.views.generic import View
 from netbox.views import generic
 from utilities.views import ViewTab, get_default_template, register_model_view
 
+from .cache import GRAPH
 from .forms import WHAT_IF_FIELDS, DependenciesForm, LimitsForm, PathForm, WhatIfForm
 from .graph import node_key
 from .impact import DIRECTION_LABELS, NO_LIMITS, Asset, Connection, Direction, Explorer, ImpactedAsset, Limits, max_results_from
@@ -140,15 +141,15 @@ class ImpactView(generic.ObjectView):
     template_name = "netbox_blast_radius/object_impact.html"
 
     def get_extra_context(self, request, instance):
-        explorer = Explorer()
-        # Always bound, so a first visit without parameters gets the default max results too.
-        form = LimitsForm(request.GET, types=explorer.types())
-        limits = form.limits() if form.is_valid() else Limits(max_results=max_results_from(None))
-        context = {"base_template": get_default_template(instance), "limits_form": form}
-        if explorer.contains(instance):
-            context.update(change_impact_context(explorer, instance, request.user, limits))
-            context["what_if_url"] = what_if_url(instance._meta.label_lower, instance.pk)
-            context["explorer_url"] = explorer_url(node_key(instance))
+        with GRAPH.explorer() as explorer:
+            # Always bound, so a first visit without parameters gets the default max results too.
+            form = LimitsForm(request.GET, types=explorer.types())
+            limits = form.limits() if form.is_valid() else Limits(max_results=max_results_from(None))
+            context = {"base_template": get_default_template(instance), "limits_form": form}
+            if explorer.contains(instance):
+                context.update(change_impact_context(explorer, instance, request.user, limits))
+                context["what_if_url"] = what_if_url(instance._meta.label_lower, instance.pk)
+                context["explorer_url"] = explorer_url(node_key(instance))
         return context
 
 
@@ -267,7 +268,9 @@ class WhatIfView(PermissionRequiredMixin, View):
         form.restrict_to(request.user)
         context = {"form": form}
         if form.is_valid() and (selected := form.selected_objects()):
-            context.update(report_context(simulate_failure(selected), request.user))
+            with GRAPH.explorer() as explorer:
+                report = simulate_failure(selected, explorer.graph)
+            context.update(report_context(report, request.user))
         return render(request, "netbox_blast_radius/what_if.html", context)
 
 
@@ -278,7 +281,10 @@ class ExplorerView(PermissionRequiredMixin, View):
     permission_required = "dcim.view_device"
 
     def get(self, request):
-        explorer = Explorer()
+        with GRAPH.explorer() as explorer:
+            return self.explore(request, explorer)
+
+    def explore(self, request, explorer: Explorer):
         choices = explorer.choices()
         offered = {key for _, items in choices for key, _ in items}
         # Any object can be a source, from its Impact tab or the URL; the lists only offer the curated assets.

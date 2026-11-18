@@ -9,7 +9,8 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from ..impact import ChangeImpact, Connection, Direction, Explorer, Limits, Reach, max_results_from, resolve_layers, resolve_types
+from ..cache import GRAPH
+from ..impact import ChangeImpact, Connection, Direction, Limits, Reach, max_results_from, resolve_layers, resolve_types
 from ..permissions import visible_change_impact, visible_connection, visible_reach, visible_report
 from ..simulation import ImpactReport, simulate_failure
 
@@ -91,7 +92,9 @@ class DeviceImpactView(APIView):
 
     def get(self, request, pk: int) -> Response:
         device = get_object_or_404(Device.objects.restrict(request.user, "view"), pk=pk)
-        impact = Explorer().change_impact(device, limits_from(request.query_params))
+        limits = limits_from(request.query_params)
+        with GRAPH.explorer() as explorer:
+            impact = explorer.change_impact(device, limits)
         return Response(impact_as_dict(visible_change_impact(impact, request.user)))
 
 
@@ -100,7 +103,9 @@ class DeviceFailureView(APIView):
 
     def get(self, request, pk: int) -> Response:
         device = get_object_or_404(Device.objects.restrict(request.user, "view"), pk=pk)
-        return Response(report_as_dict(visible_report(simulate_failure([device]), request.user)))
+        with GRAPH.explorer() as explorer:
+            report = simulate_failure([device], explorer.graph)
+        return Response(report_as_dict(visible_report(report, request.user)))
 
 
 class ObjectImpactView(APIView):
@@ -111,10 +116,10 @@ class ObjectImpactView(APIView):
     def get(self, request) -> Response:
         obj = viewable_object(request.user, request.query_params.get("object", ""))
         limits = limits_from(request.query_params)
-        explorer = Explorer()
-        if not explorer.contains(obj):
-            raise Http404(f"{obj} is not part of the dependency graph")
-        impact = explorer.change_impact(obj, limits)
+        with GRAPH.explorer() as explorer:
+            if not explorer.contains(obj):
+                raise Http404(f"{obj} is not part of the dependency graph")
+            impact = explorer.change_impact(obj, limits)
         return Response(impact_as_dict(visible_change_impact(impact, request.user)))
 
 
@@ -126,14 +131,15 @@ class DependenciesView(APIView):
     def get(self, request) -> Response:
         params = request.query_params
         obj = viewable_object(request.user, params.get("source", ""))
-        explorer = Explorer()
-        if not explorer.contains(obj):
-            raise Http404(f"{obj} is not part of the dependency graph")
         try:
             direction = Direction(params.get("direction", Direction.DOWNSTREAM.value))
         except ValueError as error:
             raise ValidationError(f"direction must be one of {[d.value for d in Direction]}") from error
-        reach = explorer.dependencies_of(obj, direction, limits_from(params))
+        limits = limits_from(params)
+        with GRAPH.explorer() as explorer:
+            if not explorer.contains(obj):
+                raise Http404(f"{obj} is not part of the dependency graph")
+            reach = explorer.dependencies_of(obj, direction, limits)
         return Response(reach_as_dict(visible_reach(reach, request.user)))
 
 
@@ -146,11 +152,12 @@ class PathView(APIView):
         a = viewable_object(request.user, request.query_params.get("a", ""))
         b = viewable_object(request.user, request.query_params.get("b", ""))
         params = request.query_params
-        connection = Explorer().paths_between(
-            a,
-            b,
-            max_hops=int(params.get("max_hops", 10)),
-            max_paths=int(params.get("max_paths", 10)),
-            shortest_only=params.get("shortest", "true").lower() != "false",
-        )
+        with GRAPH.explorer() as explorer:
+            connection = explorer.paths_between(
+                a,
+                b,
+                max_hops=int(params.get("max_hops", 10)),
+                max_paths=int(params.get("max_paths", 10)),
+                shortest_only=params.get("shortest", "true").lower() != "false",
+            )
         return Response(connection_as_dict(visible_connection(connection, request.user)))

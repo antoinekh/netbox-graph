@@ -349,6 +349,11 @@ class Explorer:
                 linked.add_edge(u, v, layer=data["layer"], relation=data["relation"], label=data.get("label", ""))
         return linked
 
+    def forget_views(self) -> None:
+        """Drop the undirected views after a change; they are derived again on first use."""
+        for name in ("linked", "referenced", "everything"):
+            self.__dict__.pop(name, None)
+
     def types(self) -> list[str]:
         """The types of every object in the dependency graph, for a type filter."""
         return sorted({data["model"] for _, data in self.dependencies.nodes(data=True)}, key=model_order)

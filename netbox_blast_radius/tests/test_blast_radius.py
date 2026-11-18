@@ -1,5 +1,7 @@
+import uuid
 from unittest import skipUnless
 
+from core.choices import ObjectChangeActionChoices
 from core.models import ObjectType
 from dcim.models import Cable, Device, DeviceRole, Interface, PowerFeed, PowerPanel, PowerPort, Site
 from django.apps import apps
@@ -11,15 +13,32 @@ from extras.choices import CustomFieldTypeChoices
 from extras.models import CustomField, Tag
 from ipam.models import VLAN, IPAddress, Prefix
 from tenancy.models import Contact, ContactAssignment, ContactRole
-from utilities.testing import TestCase
+from utilities.testing import TestCase as NetBoxTestCase
 from utilities.testing.utils import create_test_device
 from virtualization.models import Cluster, ClusterType, VirtualMachine
 from vpn.choices import TunnelTerminationRoleChoices
 from vpn.models import Tunnel, TunnelTermination
 
+from netbox_blast_radius.cache import GRAPH
 from netbox_blast_radius.impact import Explorer, Limits, resolve_types
 from netbox_blast_radius.relations import EdgeClass, RelationKind, discover_relations
 from netbox_blast_radius.simulation import State, simulate_failure
+
+
+class TestCase(NetBoxTestCase):
+    """Test data is not written to the change log, so each test starts from a graph built on its own data."""
+
+    def setUp(self):
+        super().setUp()
+        GRAPH.invalidate()
+
+
+def log_change(obj, action: str, user) -> None:
+    """Write the change log entry that NetBox writes for a change made in the UI or the API."""
+    change = obj.to_objectchange(action)
+    change.user = user
+    change.request_id = uuid.uuid4()
+    change.save()
 
 
 def make_device(name: str, role_slug: str, site: Site | None = None) -> Device:
@@ -351,6 +370,63 @@ class ImpactTabTest(RedundantTopology, TestCase):
         impact = response.context["impact"]
         self.assertEqual([item.asset.name for item in impact.dependents], ["access"])
         self.assertEqual({node["label"] for node in impact.visual["nodes"]}, {"core1", "access"})
+
+
+class GraphCacheTest(RedundantTopology, TestCase):
+    """The graph is built once, then follows the change log."""
+
+    def dependents(self, obj, model: str) -> set[str]:
+        with GRAPH.explorer() as explorer:
+            if not explorer.contains(obj):
+                return set()
+            return {item.asset.name for item in explorer.change_impact(obj).dependents if item.asset.model == model}
+
+    def test_a_logged_change_updates_the_graph_without_a_build(self):
+        site = self.core1.site
+        self.assertEqual(self.dependents(site, "ipam.prefix"), set())
+        builds = GRAPH.builds
+
+        prefix = Prefix.objects.create(prefix="198.51.100.0/24", scope=site)
+        log_change(prefix, ObjectChangeActionChoices.ACTION_CREATE, self.user)
+
+        self.assertEqual(self.dependents(site, "ipam.prefix"), {"198.51.100.0/24"})
+        self.assertEqual(GRAPH.builds, builds)
+
+    def test_a_logged_delete_removes_the_object(self):
+        prefix = Prefix.objects.create(prefix="198.51.100.0/24", scope=self.core1.site)
+        self.assertEqual(self.dependents(self.core1.site, "ipam.prefix"), {"198.51.100.0/24"})
+
+        log_change(prefix, ObjectChangeActionChoices.ACTION_DELETE, self.user)
+        prefix.delete()
+
+        self.assertEqual(self.dependents(self.core1.site, "ipam.prefix"), set())
+
+    def test_a_logged_tag_change_reads_the_tag_assignments_of_the_object(self):
+        tag = Tag.objects.create(name="pci", slug="pci")
+        self.assertEqual(self.dependents(tag, "dcim.device"), set())
+
+        self.leaf.tags.add(tag)
+        log_change(self.leaf, ObjectChangeActionChoices.ACTION_UPDATE, self.user)
+
+        self.assertEqual(self.dependents(tag, "dcim.device"), {"leaf"})
+
+    def test_a_logged_cable_rebuilds_the_curated_layers(self):
+        self.assertEqual(self.dependents(self.core1, "dcim.device"), {"access", "leaf"})
+        builds = GRAPH.builds
+
+        cable = connect(make_device("leaf2", "access-switch"), self.access)
+        log_change(cable, ObjectChangeActionChoices.ACTION_CREATE, self.user)
+
+        self.assertEqual(self.dependents(self.core1, "dcim.device"), {"access", "leaf", "leaf2"})
+        self.assertEqual(GRAPH.builds, builds)
+
+    def test_an_unlogged_change_waits_for_the_next_build(self):
+        self.dependents(self.core1.site, "ipam.prefix")
+        Prefix.objects.create(prefix="198.51.100.0/24", scope=self.core1.site)
+
+        self.assertEqual(self.dependents(self.core1.site, "ipam.prefix"), set())
+        GRAPH.invalidate()
+        self.assertEqual(self.dependents(self.core1.site, "ipam.prefix"), {"198.51.100.0/24"})
 
 
 class ReferencesTest(TestCase):

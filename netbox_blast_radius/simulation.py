@@ -49,6 +49,8 @@ class Settings:
     role_tiers: tuple[str, ...]
     reference_excluded_models: frozenset[str]
     default_max_results: int | None
+    graph_max_age: int
+    graph_max_changes: int
 
 
 def get_settings() -> Settings:
@@ -59,6 +61,8 @@ def get_settings() -> Settings:
         role_tiers=tuple(get_plugin_config(PLUGIN_NAME, "role_tiers")),
         reference_excluded_models=frozenset(get_plugin_config(PLUGIN_NAME, "reference_excluded_models")),
         default_max_results=get_plugin_config(PLUGIN_NAME, "default_max_results") or None,
+        graph_max_age=get_plugin_config(PLUGIN_NAME, "graph_max_age"),
+        graph_max_changes=get_plugin_config(PLUGIN_NAME, "graph_max_changes"),
     )
 
 

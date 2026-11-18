@@ -9,7 +9,17 @@ from virtualization.models import Cluster, VirtualMachine
 from vpn.models import L2VPN, Tunnel
 
 from ...graph import build_graph
-from ...impact import ChangeImpact, Connection, Explorer, ImpactedAsset, Limits, group_title, max_results_from, resolve_layers, resolve_types
+from ...impact import (
+    ChangeImpact,
+    Connection,
+    Explorer,
+    ImpactedAsset,
+    Limits,
+    group_title,
+    max_results_from,
+    resolve_layers,
+    resolve_types,
+)
 from ...relations import EdgeClass, discover_relations
 from ...simulation import ImpactReport, simulate_failure, single_points_of_failure
 
