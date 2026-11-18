@@ -215,15 +215,21 @@ def _add_power_layer(graph: nx.MultiDiGraph) -> None:
         add_node(graph, feed, site=feed.power_panel.site.name, site_pk=feed.power_panel.site_id)
         add_edge(graph, node_key(feed.power_panel), node_key(feed), Layer.POWER, "dcim.powerpanel")
 
-    for port in PowerPort.objects.filter(_path__isnull=False).select_related("_path"):
-        for supplier in port._path.destinations:
-            supplier_key = f"dcim.device:{supplier.device_id}" if hasattr(supplier, "device_id") else node_key(supplier)
+    # CablePath.destinations loads each path on its own, so the last hop of every path is resolved in bulk instead.
+    ports = [port for port in PowerPort.objects.filter(_path__isnull=False).select_related("_path") if port._path.is_complete]
+    hops = _resolve_path_elements([port._path for port in ports])
+    for port in ports:
+        for element in port._path.path[-1]:
+            content_type_id, object_id = decompile_path_node(element)
+            supplier = hops.get((content_type_id, object_id))
+            if supplier is None or supplier.owner is None:
+                continue
             add_edge(
                 graph,
-                supplier_key,
+                supplier.owner,
                 f"dcim.device:{port.device_id}",
                 Layer.POWER,
-                supplier._meta.label_lower,
+                ContentType.objects.get_for_id(content_type_id).model_class()._meta.label_lower,
                 cables=(port.cable_id,),
                 label=f"{supplier.name} - {port.name}",
             )
