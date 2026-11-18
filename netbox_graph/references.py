@@ -43,6 +43,7 @@ class ReferenceReader:
         self.labels = {content_type.pk: f"{content_type.app_label}.{content_type.model}" for content_type in ContentType.objects.all()}
         self.excluded = excluded
         self.throughs = polymorphic_throughs()
+        self.through_models = {through.model for through in self.throughs}
 
     def skipped(self, model: type[models.Model] | None) -> bool:
         return is_ignored(model) or model._meta.label_lower in self.excluded
@@ -55,8 +56,7 @@ class ReferenceReader:
 
     def reads(self, model: type[models.Model]) -> bool:
         """Whether rows of this model hold references of their own."""
-        through_models = {through.model for through in self.throughs}
-        return not (self.skipped(model) or model._meta.label_lower in CURATED_LINKS or model in through_models)
+        return not (self.skipped(model) or model._meta.label_lower in CURATED_LINKS or model in self.through_models)
 
     def references(self) -> Iterable[Reference]:
         for model in apps.get_models():
