@@ -1,6 +1,6 @@
 # Demo scenarios
 
-All outputs below are real. They come from NetBox 4.7.5 with the `netbox-demo-v4.7.sql` demo data and the objects that `manage.py seed_graph_explorer_demo` adds (see [the README](README.md#demo-data)). Run the commands from `/home/antoine/tools/perso/netbox/netbox/netbox` with `../venv/bin/python manage.py ...`. The URLs assume NetBox on `http://localhost:8000`, logged in as `admin`.
+All outputs below are real. They come from NetBox 4.7.5 with the `netbox-demo-v4.7.sql` demo data and the objects that `manage.py seed_graph_explorer_demo` adds (see [the demo data](docs/development.md#demo-data)). Run the commands from `/home/antoine/tools/perso/netbox/netbox/netbox` with `../venv/bin/python manage.py ...`. The URLs assume NetBox on `http://localhost:8000`, logged in as `admin`.
 
 Two questions, two answers:
 
@@ -564,5 +564,5 @@ Contacts to notify (0)
 - **Exposure is not outage.** Change impact lists every dependent asset; whether it breaks depends on redundancy (failure simulation) and on things the plugin cannot see (protocol timers, application failover).
 - **References have a fixed direction.** The holder depends on what it references. That is right for most fields and wrong for some (a virtual chassis and its master, a config context and its sites). A custom field like `wan_hub` becomes a dependency whether it means one or not.
 - **Shared objects make long answers.** A change on a tag, a tenant or a device type reaches everything that uses it. Use the filters, or the `reference_excluded_models` setting.
-- **Scale.** Each process builds the graph once (0.8 s for this demo, 6,936 nodes) and updates it from the change log; each web worker keeps its own copy. The README section "At a larger scale" gives the numbers up to 100 times this demo and the next steps.
+- **Scale.** Each process builds the graph once (0.8 s for this demo, 6,936 nodes) and updates it from the change log; each web worker keeps its own copy. [At a larger scale](docs/performance.md#at-a-larger-scale) gives the numbers up to 100 times this demo and the next steps.
 - **Next steps:** cache the graph per request cycle; time and branch awareness with `netbox-branching` (impact of a planned change before the merge, like Infrahub); event rule or check that blocks a change request touching a single point of failure; FHRP groups, LAGs and virtual chassis as redundancy; routing relationships as custom objects.
