@@ -8,4 +8,5 @@ urlpatterns = [
     path("impact/", views.ObjectImpactView.as_view(), name="impact"),
     path("dependencies/", views.DependenciesView.as_view(), name="dependencies"),
     path("path/", views.PathView.as_view(), name="path"),
+    path("failable/", views.FailableObjectsView.as_view(), name="failable"),
 ]

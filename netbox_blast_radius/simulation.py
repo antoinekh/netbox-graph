@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 
 import networkx as nx
-from dcim.models import Cable
+from dcim.models import Cable, Device
 from django.db import models
 from netbox.plugins import get_plugin_config
 from vpn.choices import TunnelTerminationRoleChoices
@@ -13,8 +13,19 @@ from .graph import Layer, build_graph, contacts_for, layer_edges, node_key, phys
 
 PLUGIN_NAME = "netbox_blast_radius"
 
-# Objects a user can fail on purpose; anything else that is a graph node works too.
-FAILABLE_MODELS = ("dcim.device", "dcim.powerfeed", "dcim.powerpanel", "dcim.cable", "circuits.circuit", "circuits.providernetwork")
+# Objects whose failure the curated layers can follow. A tag, a tenant or a device type does not fail: a change on it
+# is a change impact question.
+FAILABLE_MODELS = (
+    "dcim.device", "dcim.site", "dcim.location", "dcim.rack", "dcim.cable", "dcim.interface", "dcim.frontport",
+    "dcim.rearport", "dcim.powerpanel", "dcim.powerfeed", "circuits.circuit", "circuits.providernetwork",
+    "virtualization.cluster", "virtualization.virtualmachine", "ipam.vlan", "vpn.tunnel", "vpn.l2vpn",
+)
+
+# A place fails with every device in it, as in a power cut of a building or a room.
+PLACE_DEVICE_LOOKUPS = {"dcim.site": "site", "dcim.location": "location__in", "dcim.rack": "rack"}
+
+# A port fails as its cable: the cable is what the physical layer can cut.
+PORT_MODELS = ("dcim.interface", "dcim.frontport", "dcim.rearport")
 
 
 class State(str, Enum):
@@ -141,27 +152,52 @@ def _reachable(physical: nx.MultiGraph, roots: Iterable[str]) -> set[str]:
 #
 
 def simulate_failure(objects: Iterable[models.Model], graph: nx.MultiDiGraph | None = None) -> ImpactReport:
+    """Fail the objects: a place fails its devices, a port fails its cable; raise ValueError when nothing can fail."""
     graph = graph if graph is not None else build_graph()
     failed_nodes: set[str] = set()
     failed_cables: dict[int, Cable] = {}
+    reasons: dict[str, str] = {}
     for obj in objects:
+        label = obj._meta.label_lower
         if isinstance(obj, Cable):
             failed_cables[obj.pk] = obj
+        elif label in PLACE_DEVICE_LOOKUPS:
+            lookup = PLACE_DEVICE_LOOKUPS[label]
+            place = obj.get_descendants(include_self=True) if lookup.endswith("__in") else obj
+            devices = [key for key in (f"dcim.device:{pk}" for pk in Device.objects.filter(**{lookup: place}).values_list("pk", flat=True)) if key in graph]
+            if not devices:
+                raise ValueError(f"{obj._meta.verbose_name} {obj} has no device")
+            for key in devices:
+                failed_nodes.add(key)
+                reasons.setdefault(key, f"in {obj._meta.verbose_name} {obj}")
+        elif label in PORT_MODELS:
+            if obj.cable is None:
+                raise ValueError(f"{obj._meta.verbose_name} {obj.device} {obj} has no cable")
+            failed_cables[obj.cable.pk] = obj.cable
+            reasons.setdefault(f"dcim.cable:{obj.cable.pk}", f"cable of {obj.device} {obj}")
         elif node_key(obj) in graph:
             failed_nodes.add(node_key(obj))
         else:
             raise ValueError(f"{obj._meta.verbose_name} {obj} is not part of the dependency graph")
-    return Simulation(graph, failed_nodes, failed_cables).run()
+    return Simulation(graph, failed_nodes, failed_cables, reasons=reasons).run()
 
 
 class Simulation:
     """One failure scenario: what goes down, layer after layer."""
 
-    def __init__(self, graph: nx.MultiDiGraph, failed_nodes: set[str], failed_cables: dict[int, Cable], settings: Settings | None = None):
+    def __init__(
+        self,
+        graph: nx.MultiDiGraph,
+        failed_nodes: set[str],
+        failed_cables: dict[int, Cable],
+        settings: Settings | None = None,
+        reasons: dict[str, str] | None = None,
+    ):
         self.graph = graph
         self.failed_nodes = failed_nodes
         self.failed_cables = failed_cables
         self.settings = settings or get_settings()
+        self.reasons = reasons or {}
         self.impacted: dict[str, Impact] = {}
 
     def run(self) -> ImpactReport:
@@ -188,12 +224,12 @@ class Simulation:
 
     def failed_impacts(self) -> list[Impact]:
         impacts = [
-            Impact(key, data["model"], data["name"], data["url"], data.get("site", ""), State.FAILED, "selected")
+            Impact(key, data["model"], data["name"], data["url"], data.get("site", ""), State.FAILED, self.reasons.get(key, "selected"))
             for key in sorted(self.failed_nodes)
             for data in (self.graph.nodes[key],)
         ]
         impacts += [
-            Impact(f"dcim.cable:{cable.pk}", "dcim.cable", f"Cable {cable}", cable.get_absolute_url(), "", State.FAILED, "selected")
+            Impact(f"dcim.cable:{cable.pk}", "dcim.cable", f"Cable {cable}", cable.get_absolute_url(), "", State.FAILED, self.reasons.get(f"dcim.cable:{cable.pk}", "selected"))
             for cable in self.failed_cables.values()
         ]
         return impacts

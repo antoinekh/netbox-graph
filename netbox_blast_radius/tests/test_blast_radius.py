@@ -230,6 +230,45 @@ class ChangeImpactTest(RedundantTopology, TestCase):
         self.assertEqual(connection.end.name, "core2")
 
 
+class WhatIfTest(RedundantTopology, TestCase):
+    """Any object that can fail: a place fails its devices, a port fails its cable."""
+
+    def test_a_site_fails_every_device_in_it(self):
+        report = simulate_failure([self.core1.site])
+
+        self.assertEqual({impact.name for impact in report.failed}, {"core1", "core2", "access", "leaf"})
+        self.assertEqual({impact.reason for impact in report.failed}, {"in site Site 1"})
+
+    def test_a_port_fails_its_cable(self):
+        report = simulate_failure([Interface.objects.get(pk=self.uplink1.a_terminations[0].pk)])
+
+        self.assertEqual([impact.key for impact in report.failed], [f"dcim.cable:{self.uplink1.pk}"])
+        self.assertEqual(impacted_names(report, "dcim.device"), set())
+
+    def test_a_port_without_a_cable_cannot_fail(self):
+        with self.assertRaisesMessage(ValueError, "has no cable"):
+            simulate_failure([make_interface(self.leaf, "spare")])
+
+    def test_search_finds_every_failable_type(self):
+        self.add_permissions("dcim.view_device", "dcim.view_site")
+        url = reverse("plugins-api:netbox_blast_radius-api:failable")
+
+        results = self.client.get(url, {"q": "1"}).json()["results"]
+
+        self.assertIn({"id": f"dcim.site:{self.core1.site.pk}", "display": "Site 1 (site)"}, [{"id": r["id"], "display": r["display"]} for r in results])
+        self.assertIn(f"dcim.device:{self.core1.pk}", [r["id"] for r in results])
+        self.assertNotIn("dcim.interface", {r["id"].split(":")[0] for r in results})
+
+    def test_page_simulates_the_selected_objects(self):
+        self.add_permissions("dcim.view_device", "dcim.view_site")
+        url = reverse("plugins:netbox_blast_radius:what_if")
+
+        response = self.client.get(url, {"objects": [f"dcim.device:{self.core1.pk}", f"dcim.device:{self.core2.pk}"]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual({impact.name for impact in response.context["report"].impacted if impact.model == "dcim.device"}, {"access", "leaf"})
+
+
 class TunnelPropagationTest(TestCase):
     """One hub-and-spoke tunnel (hub, spoke1, spoke2) and one peer tunnel (spoke1, spoke2)."""
 

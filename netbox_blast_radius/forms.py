@@ -1,22 +1,13 @@
 from collections import defaultdict
 
-from circuits.models import Circuit
-from dcim.models import Cable, Device, PowerFeed, PowerPanel
 from django import forms
 from django.apps import apps
-from utilities.forms.fields import DynamicModelMultipleChoiceField
+from django.db import models
+from django.urls import reverse
+from utilities.forms.widgets import APISelectMultiple
 
 from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, SEARCH_LAYERS, Limits, group_title, max_results_from
-from .simulation import get_settings
-
-# Form field that selects each model, used to link a single point of failure to its simulation.
-WHAT_IF_FIELDS = {
-    "dcim.device": "devices",
-    "dcim.powerpanel": "power_panels",
-    "dcim.powerfeed": "power_feeds",
-    "circuits.circuit": "circuits",
-    "dcim.cable": "cables",
-}
+from .simulation import FAILABLE_MODELS, PORT_MODELS, get_settings
 
 
 def type_choices(types: list[str]) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -78,16 +69,39 @@ class PathForm(forms.Form):
         self.fields["destination"].choices = [("", "---------"), *objects]
 
 
+def failable_label(obj: models.Model) -> str:
+    """`dmi01-akron-rtr01 Gi0/0/0 (interface)`: a port reads better with its device, and the type tells apart same names."""
+    name = f"{obj.device} {obj}" if obj._meta.label_lower in PORT_MODELS else str(obj)
+    return f"{name} ({obj._meta.verbose_name})"
+
+
+def viewable_failable(keys: list[str], user) -> dict[str, models.Model]:
+    """The objects behind `app_label.model:pk` keys that can fail and that the user may view, by key."""
+    pks_by_label: dict[str, list[str]] = defaultdict(list)
+    for key in keys:
+        label, _, pk = key.partition(":")
+        if label in FAILABLE_MODELS and pk.isdigit():
+            pks_by_label[label].append(pk)
+    return {
+        f"{label}:{obj.pk}": obj
+        for label, pks in pks_by_label.items()
+        for obj in apps.get_model(label).objects.restrict(user, "view").filter(pk__in=pks)
+    }
+
+
 class WhatIfForm(forms.Form):
-    devices = DynamicModelMultipleChoiceField(queryset=Device.objects.all(), required=False)
-    power_panels = DynamicModelMultipleChoiceField(queryset=PowerPanel.objects.all(), required=False)
-    power_feeds = DynamicModelMultipleChoiceField(queryset=PowerFeed.objects.all(), required=False)
-    circuits = DynamicModelMultipleChoiceField(queryset=Circuit.objects.all(), required=False)
-    cables = DynamicModelMultipleChoiceField(queryset=Cable.objects.all(), required=False)
+    """One search across every type that can fail, so a site, a rack, a port or a VM fails as easily as a device."""
 
-    def restrict_to(self, user) -> None:
-        for field in self.fields.values():
-            field.queryset = field.queryset.restrict(user, "view")
+    objects = forms.MultipleChoiceField(label="Objects that fail")
 
-    def selected_objects(self) -> list:
-        return [obj for name in self.fields for obj in self.cleaned_data.get(name) or ()]
+    def __init__(self, *args, user, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+        self.fields["objects"].widget = APISelectMultiple(api_url=reverse("plugins-api:netbox_blast_radius-api:failable"))
+        # The selected objects must be choices, so the form shows them again after the simulation.
+        selected = viewable_failable(self.data.getlist("objects") if self.is_bound else [], user)
+        self.fields["objects"].choices = [(key, failable_label(obj)) for key, obj in selected.items()]
+        self.selected = selected
+
+    def clean_objects(self) -> list[models.Model]:
+        return [self.selected[key] for key in self.cleaned_data["objects"]]

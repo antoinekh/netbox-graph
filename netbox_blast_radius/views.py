@@ -13,7 +13,7 @@ from netbox.views import generic
 from utilities.views import ViewTab, get_default_template, register_model_view
 
 from .cache import GRAPH
-from .forms import WHAT_IF_FIELDS, DependenciesForm, LimitsForm, PathForm, WhatIfForm
+from .forms import DependenciesForm, LimitsForm, PathForm, WhatIfForm
 from .graph import node_key
 from .impact import DIRECTION_LABELS, NO_LIMITS, Asset, Connection, Direction, Explorer, ImpactedAsset, Limits, max_results_from
 from .jobs import SinglePointsOfFailureJob, latest_result, next_run, pending_run
@@ -27,7 +27,7 @@ from .permissions import (
     visible_spofs,
 )
 from .relations import EdgeClass, Relation, discover_relations, is_ignored
-from .simulation import PLUGIN_NAME, ImpactReport, SinglePointOfFailure, simulate_failure
+from .simulation import FAILABLE_MODELS, PLUGIN_NAME, ImpactReport, SinglePointOfFailure, simulate_failure
 
 RELATIONS_SHOWN_PER_GROUP = 25
 
@@ -135,9 +135,9 @@ def explorer_url(key: str) -> str:
 
 
 def what_if_url(model: str, pk: int) -> str | None:
-    if model not in WHAT_IF_FIELDS:
+    if model not in FAILABLE_MODELS:
         return None
-    return f"{reverse('plugins:netbox_blast_radius:what_if')}?{urlencode({WHAT_IF_FIELDS[model]: pk})}"
+    return f"{reverse('plugins:netbox_blast_radius:what_if')}?{urlencode({'objects': f'{model}:{pk}'})}"
 
 
 class ImpactView(generic.ObjectView):
@@ -290,13 +290,16 @@ class WhatIfView(PermissionRequiredMixin, View):
     permission_required = "dcim.view_device"
 
     def get(self, request):
-        form = WhatIfForm(request.GET or None)
-        form.restrict_to(request.user)
+        form = WhatIfForm(request.GET or None, user=request.user)
         context = {"form": form}
-        if form.is_valid() and (selected := form.selected_objects()):
-            with GRAPH.explorer() as explorer:
-                report = simulate_failure(selected, explorer.graph)
-            context.update(report_context(report, request.user))
+        if form.is_valid():
+            try:
+                with GRAPH.explorer() as explorer:
+                    report = simulate_failure(form.cleaned_data["objects"], explorer.graph)
+            except ValueError as error:
+                form.add_error("objects", str(error))
+            else:
+                context.update(report_context(report, request.user))
         return render(request, "netbox_blast_radius/what_if.html", context)
 
 
