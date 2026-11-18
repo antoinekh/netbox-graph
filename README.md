@@ -2,10 +2,10 @@
 
 A proof-of-concept NetBox plugin that answers one question from the data already in NetBox: **if I change this asset, which other assets are impacted?** It also answers the questions around it: what does this asset depend on, how are two assets linked, what really breaks if it fails, and where are the single points of failure.
 
-No table, no sync: the plugin reads NetBox and builds a graph in memory with [networkx](https://networkx.org/) on each request.
+No table, no sync: the plugin reads NetBox and builds a graph in memory with [networkx](https://networkx.org/) on each request. The graph holds every relation between two NetBox objects: foreign keys, many-to-many fields, generic (polymorphic) keys, object custom fields, the models of other plugins and [custom objects](https://github.com/netboxlabs/netbox-custom-objects). Curated rules on top of it give a direction to cables, power, virtualization and tunnels.
 
 > [!IMPORTANT]
-> This is a proof of concept for NetBox 4.7, tested on the NetBox demo data plus a small seed of demo objects. Read [the limits of this PoC](#limits-of-this-poc) before you trust an answer. [DEMO.md](DEMO.md) shows eight scenarios with their real output.
+> This is a proof of concept for NetBox 4.7, tested on the NetBox demo data plus a small seed of demo objects, with `netbox-custom-objects` 1.0.0. Read [the limits of this PoC](#limits-of-this-poc) before you trust an answer. [DEMO.md](DEMO.md) shows nine scenarios with their real output.
 
 ## Contents
 
@@ -33,20 +33,22 @@ No table, no sync: the plugin reads NetBox and builds a graph in memory with [ne
 
 | Question | Where | Example from the demo |
 |----------|-------|-----------------------|
-| If I change A, which assets are impacted? | Impact tab, Dependency explorer, `blast_radius A` | A change on `dmi01-scranton-rtr01` reaches its switch, two ESXi hosts, a cluster, 4 VMs, the DMVPN tunnel and its 12 spokes, a voice L2VPN and 18 IP addresses |
-| Only some types, within some hops? | The same, with the type, depth and result filters | Only the tunnels within 3 hops of `dmi01-scranton-rtr01`: `DMVPN-DM` |
+| If I change A, which assets are impacted? | Impact tab, Dependency explorer, `blast_radius A` | A change on `dmi01-scranton-rtr01` reaches 114 assets: the 12 branch routers that name it as their WAN hub and what sits behind them, the Scranton switch, ESXi hosts, cluster and 4 VMs, 2 tunnels, a voice L2VPN, 2 applications (custom objects) and 32 IP addresses |
+| Any type, any relation? | The same, on any object | A change on the site `DM-Scranton` reaches its 7 prefixes (generic `scope` key) and the 2 applications whose `site` field points to it |
+| Only some types, layers, within some hops? | The same, with the type, layer, depth and result filters | Only the tunnels within 3 hops of `dmi01-scranton-rtr01`: `DMVPN-DM` and `Stamford-Yonkers` |
 | What does A depend on? | Impact tab, Dependency explorer | `dm-erp01` depends on its cluster, both ESXi hosts, the switch, the router, two circuits, the MPLS cloud, the PDU, a feed and a panel |
 | Which objects of type T sit behind A? | Dependency explorer, Dependencies mode | 4 virtual machines behind `Scranton Feed A` |
 | How are A and B linked? | Dependency explorer, Path mode | `ncsu117-distswitch1` and `ncsu128-distswitch1`: 2 paths of 8 hops, one through each core switch |
 | If A fails, what loses service? | What if page, `blast_radius --failure A` | `ncsu-coreswitch1` fails: nothing, the buildings keep the second core switch |
 | Where are the single points of failure? | Single points of failure page | `Scranton Feed A`: 5 devices, 4 VMs, 2 services |
-| What is A directly linked to? | Dependencies tab | Forward and reverse fields, generic relations, object custom fields, each classed impact or context |
+| What is A directly linked to? | Dependencies tab, on every model | Forward and reverse fields, generic relations, object custom fields and custom object fields, each classed impact or context |
 
 ## Architecture
 
 ![Architecture: NetBox data, graph builder, two analyses, UI, API and CLI](docs/architecture.drawio.svg)
 
-- `graph.py` reads NetBox and builds one typed graph with five layers.
+- `graph.py` reads NetBox and builds one typed graph with five curated layers.
+- `references.py` adds the sixth layer: every other stored link between two objects, of any model.
 - `impact.py` turns it into a dependency graph and answers change impact, dependencies and paths.
 - `simulation.py` answers failures: power, reachability of the roots, redundancy, and single points of failure.
 - `relations.py` does not use the graph: it lists the direct relations of one NetBox object.
@@ -58,9 +60,9 @@ The diagrams are draw.io SVG files: open them in draw.io to edit them.
 
 ![Graph lifecycle: build from the database, derive views, query with networkx, filter by permission](docs/graph-lifecycle.drawio.svg)
 
-### 1. Build: `graph.build_graph()`
+### 1. Build: `graph.build_graph()` and `references.add_references_layer()`
 
-Each request builds the graph from scratch. There is no cache and no plugin table, so the answer always matches the current NetBox data. The build reads NetBox through the Django ORM, layer by layer:
+Each request builds the graph from scratch. There is no cache and no plugin table, so the answer always matches the current NetBox data. The build reads NetBox through the Django ORM, layer by layer. The five curated layers come first, with their own rules:
 
 | Step | What it reads | Nodes | Edges, from supplier to dependent | Queries on the demo |
 |------|---------------|-------|-----------------------------------|---------------------|
@@ -70,15 +72,22 @@ Each request builds the graph from scratch. There is no cache and no plugin tabl
 | Virtualization | `Device.cluster`, `VirtualMachine.cluster`, `VirtualMachine.device` | clusters, VMs | host to cluster, cluster to VM, host to pinned VM | 2 |
 | Services | `TunnelTermination`, `L2VPNTermination`, tagged and untagged VLANs of the terminated VLANs, `IPAddress.assigned_object` | interfaces that a service uses, tunnels, L2VPNs, VLANs, IPs | device to interface, interface to tunnel, L2VPN, VLAN or IP, VLAN to L2VPN | 22 |
 | Context | sites with devices, `ContactAssignment` | sites, contacts | site to device, contact to object | 19 |
+| References | every other stored link, see [the references layer](#the-references-layer-every-other-relation) | every object that holds or receives a link | from the referenced object to the holder | 140 |
 
-The result is a `networkx.MultiDiGraph`: 450 nodes and 558 edges on the demo data, built in about 310 ms with 192 SQL queries, 1.4 MB in memory.
+The curated layers give 450 nodes and 558 edges on the demo data. With the references layer, the `networkx.MultiDiGraph` has 6,936 nodes and 11,451 edges, built in about 0.8 s with 332 SQL queries.
 
-A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. Real data from the demo:
+A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 2.5 s, three times the build, because of `__str__()` and `get_absolute_url()`. Real data from the demo:
 
 ```python
 graph.nodes["dcim.device:9"]
 {'model': 'dcim.device', 'pk': 9, 'name': 'dmi01-scranton-rtr01', 'url': '/dcim/devices/9/',
  'verbose_name': 'device', 'role': 'router', 'site': 'DM-Scranton', 'site_pk': 10}
+
+graph.nodes["ipam.prefix:68"]       # a references node, before describe()
+{'model': 'ipam.prefix', 'pk': 68, 'verbose_name': 'prefix'}
+
+# the prefix depends on its site, through the generic key `scope`
+('dcim.site:10', 'ipam.prefix:68', {'layer': 'references', 'edge_class': 'context', 'relation': 'scope'})
 
 # a cable from the router to its MPLS circuit
 ('dcim.device:9', 'circuits.circuit:10',
@@ -93,7 +102,27 @@ graph.nodes["dcim.device:9"]
  {'layer': 'services', 'edge_class': 'impact', 'relation': 'vpn.tunneltermination', 'role': 'hub'})
 ```
 
-`relation` is the NetBox model that holds the link; it is shown as the relationship name in the UI (`cable`, `power outlet`, `tunnel termination`). `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
+In a curated layer, `relation` is the NetBox model that holds the link (`cable`, `power outlet`, `tunnel termination`). In the references layer, it is the field name (`scope`, `device_type`, `wan_hub`, `servers`). The UI shows it as the relationship name. `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
+
+### The references layer: every other relation
+
+`ReferenceReader` walks `apps.get_models()`, so it covers NetBox, every installed plugin and the generated models of custom objects. It reads each kind of link with one bulk query, without loading the objects, and makes it an edge from the referenced object to the holder: **the holder depends on what it references**. A device depends on its site, device type, role, platform, tenant and tags; a change on a device type impacts every device of that type.
+
+| Stored as | Read from | Example from the demo |
+|-----------|-----------|-----------------------|
+| Foreign key, one-to-one | `model._meta.concrete_fields`, one `values_list("pk", <every key column>)` per model | `device.site`, `interface.device`, `device.primary_ip4` |
+| Many-to-many | the through table of each field | `interface.tagged_vlans`, `configcontext.sites` |
+| Generic (polymorphic) key | every `GenericForeignKey` in `_meta.private_fields`, one query per model | `prefix.scope`, `ipaddress.assigned_object`, `service.parent` |
+| Link record | `LINK_MODELS` in `relations.py`: a record that only links its generic object to another object becomes one direct edge | tag on a device (`extras.TaggedItem`), circuit group assignment, FHRP group assignment |
+| Object and multi-object custom field | `custom_field_data` of each model that has the field | `wan_hub` on the branch routers |
+| Custom object field | object field: a foreign key; multi-object: a many-to-many; polymorphic object: a generic key; polymorphic multi-object: the plugin link table `custom_objects_<id>_<field>` | `application.site`, `.servers`, `.frontend`, `.backends` |
+
+Left out:
+
+- **Bookkeeping, schema and user records**: change log, cached values, jobs, bookmarks, notifications, subscriptions, event rules, saved filters, custom object type definitions, and the `users` app (owners, users). Nothing depends on them. The list is `IGNORED_APPS` and `IGNORED_MODELS` in `relations.py`.
+- **Links that a curated layer models with its own rules**: cable terminations, tunnel terminations, L2VPN terminations and contact assignments.
+- **Denormalized fields** that start with `_` (`_site`, `_path`): they repeat another relation.
+- **The models of the `reference_excluded_models` setting**: journal entries and image attachments by default. A note or a picture is about an object; it does not depend on it.
 
 ### 2. Derive views of the same graph
 
@@ -101,8 +130,8 @@ graph.nodes["dcim.device:9"]
 |------|------|---------|---------|
 | `physical_graph()` | `MultiGraph`, undirected | devices, circuits, provider networks and the cabling | roots, failure simulation, SPOF |
 | `find_roots()` | set of node keys | devices of the root roles, provider networks, circuits of the root types, and the highest-tier devices of a site that reaches no root | dependency graph, failure simulation |
-| `dependency_graph()` | `DiGraph`, an edge A to B means "B depends on A" | power, virtualization and services edges as they are; cables oriented away from the roots; hub-to-spoke and peer-to-peer tunnel edges | change impact, Dependencies mode, Path mode |
-| `Explorer.linked`, `Explorer.everything` | `Graph`, undirected | every link without direction, without and with the context layer | Dependencies mode "connected in any way", Path mode when there is no dependency path |
+| `dependency_graph()` | `DiGraph`, an edge A to B means "B depends on A" | power, virtualization and services edges as they are; cables oriented away from the roots; hub-to-spoke and peer-to-peer tunnel edges; then every reference, unless a curated edge already links the same two objects | change impact, Dependencies mode, Path mode |
+| `Explorer.linked`, `Explorer.referenced`, `Explorer.everything` | `Graph`, undirected | the curated links; then with the references; then with the context layer too | Dependencies mode "connected in any way" (`referenced`), Path mode when there is no dependency path |
 
 A cable has no direction, so `dependency_graph()` gives it one. For each root, a breadth-first search measures the distance of every object without crossing another root. On each cable, the end that is farther from a root depends on the end that is nearer. A branch router therefore depends on both of its upstream circuits, and nothing depends "back" through the MPLS cloud. Cabling that reaches no root gets both directions.
 
@@ -112,10 +141,10 @@ A cable has no direction, so `dependency_graph()` gives it one. For each root, a
 
 | Question | Algorithm | Where |
 |----------|-----------|-------|
-| Change impact (what a change on A impacts) | `nx.single_source_shortest_path(dependency_graph, A, cutoff=max_depth)`: a breadth-first search that keeps the shortest path to each object. Then keep the target types, sort by hops, cut at max results. | `Explorer.change_impact()` |
+| Change impact (what a change on A impacts) | `nx.single_source_shortest_path(dependency_graph, A, cutoff=max_depth)`: a breadth-first search that keeps the shortest path to each object, on an `nx.subgraph_view()` of the chosen layers. Then keep the target types, hide the parts of a result, sort by hops, cut at max results. | `Explorer.change_impact()` |
 | Depends on (what A needs) | The same search on `dependency_graph.reverse(copy=False)`, a reversed view with no copy | `Explorer.change_impact()` |
-| Dependencies mode | The same search, downstream, upstream or on `Explorer.linked` (any direction) | `Explorer.dependencies_of()` |
-| Path mode | `nx.shortest_simple_paths()` (Yen's algorithm, shortest first) on the dependency graph in both directions, then on `linked`, then on `everything`; stop at max depth and max paths | `Explorer.paths_between()` |
+| Dependencies mode | The same search, downstream, upstream or on `Explorer.referenced` (any direction) | `Explorer.dependencies_of()` |
+| Path mode | `nx.shortest_simple_paths()` (Yen's algorithm, shortest first) on the dependency graph in both directions, then on `linked`, then on `referenced`, then on `everything`; stop at max depth and max paths. A shared tag or device type links two objects in 2 hops, so the curated links come first. | `Explorer.paths_between()` |
 | Failure simulation | Power: a fixpoint over the power edges (a node goes dark when all its inputs are dark or cut). Reachability: `nx.node_connected_component()` of the roots before and after removing the failed nodes and cables. Then the virtualization, services and contact rules. | `Simulation.run()` |
 | Single points of failure | `nx.articulation_points()` and `nx.bridges()` on the simple physical graph, plus every power object; one failure simulation per candidate | `single_points_of_failure()` |
 
@@ -124,7 +153,8 @@ Every answer then goes through `permissions.py` before it reaches the HTML page,
 ## Rules on top of the graph
 
 - **Tunnels.** A change on a hub reaches every spoke. A change on a peer reaches the other peer. A change on a spoke reaches only the tunnel.
-- **Interfaces of the source.** They are part of the source: they appear in the paths, not in the results.
+- **References.** The holder depends on what it references. Where a curated layer already links two objects, its edge wins and the reference is left out: the cable orientation and the tunnel rules stay as they are.
+- **Parts.** An interface, a port, a bay, a module or a port mapping is part of its device; a VM interface or disk is part of its VM; a component template is part of its device type. The parts of the source appear in the paths, not in the results. The parts of a result are listed only when the result itself is not, so a change on a router lists the impacted devices, not their 900 interfaces. A type filter that asks for a part type (`interface`) lists every part.
 - **VLANs.** A VLAN depends on the interfaces that carry it, and an L2VPN on its VLAN and interface terminations.
 - **IP addresses** depend on their interface, so on its device or VM.
 - **Contacts** are never traversed. The answer lists the contacts of the source, of every shown result and of the sites of the shown devices.
@@ -140,11 +170,11 @@ Every answer then goes through `permissions.py` before it reaches the HTML page,
 
 ### Direct relations: the four storage patterns
 
-`discover_relations(obj)` works on any NetBox object, by ORM introspection, without the graph:
+`discover_relations(obj)` works on any NetBox object, plugin object or custom object, by ORM introspection, without the graph:
 
 1. **Forward fields**: foreign keys, one-to-one and many-to-many fields, tags included, and generic foreign keys.
-2. **Reverse fields**: `obj._meta.related_objects` (interfaces of a device, VMs of a cluster...).
-3. **Generic relations stored as a content type and an id**: contact assignments, journal entries, image attachments, IP address assignments, cable terminations, tunnel terminations, L2VPN terminations, circuit terminations. For a device or a VM, the plugin also queries them on its components, so the IPs and cables of its interfaces show up with `via <interface>`.
+2. **Reverse fields**: every reverse relation, hidden ones included (`related_name="+"`): the devices whose primary IP is this address, the custom objects whose multi-object field lists this object. Each is labeled `<holder type> (<field>)`, for example `interface (device)` or `Application (site)`.
+3. **Generic relations stored as a content type and an id**: every `GenericForeignKey` of every installed model, found from the model metadata (19 in NetBox 4.7 outside the bookkeeping models: contact assignments, IP address assignments, prefix and VLAN group scopes, cable terminations, services...), and the polymorphic fields of custom objects. For a device or a VM, the plugin also queries them on its components, so the IPs and cables of its interfaces show up with `via <interface>`. A link record shows its other end: the cable, not the cable termination row.
 4. **Object and multi-object custom fields**: objects whose custom field points to this object, and objects this object points to.
 
 Each relation is classed **impact** or **context** by `EDGE_CLASSES` in `relations.py`, keyed by the model on the other side of the relation. Change this mapping to tune the classification.
@@ -157,25 +187,27 @@ Change impact lists **exposure**: every asset that depends on the changed one, w
 
 ## Filters and limits
 
-Change impact and Dependencies mode take three optional filters. **By default there is no limit**: every dependent asset at any depth.
+Change impact and Dependencies mode take four optional filters. **By default there is no limit**: every dependent asset at any depth, through every layer.
 
 | Filter | Effect | Impact tab and explorer | API parameter | Command option |
 |--------|--------|-------------------------|---------------|----------------|
 | Target types | Keep only these types in the results. The search still goes through the other types, so a tunnel two hops away through an interface is found, and its path shows the interface. | Target types | `types=tunnel,ipaddress` | `--types tunnel,ipaddress` |
+| Layers | Follow only the edges of these layers: `physical`, `power`, `virtualization`, `services`, `references`. Without `references`, the answer is the curated one. | Layers | `layers=physical,power` | `--layers physical,power` |
 | Max depth | Stop the search after this many hops | Max depth | `max_depth=3` | `--max-depth 3` (or `--hops 3`) |
 | Max results | Keep only the closest results, by hops then by name, and say that the list was cut | Max results | `max_results=50` | `--max-results 50` |
 
-Types accept the model label (`vpn.tunnel`) or its short name (`tunnel`, `ipaddress`, `virtualmachine`, `powerfeed`...), and the aliases `vm`, `ip`, `feed`, `panel` and `network`.
+Types accept any model: the label (`vpn.tunnel`, `ipam.prefix`), the short name when only one model has it (`tunnel`, `prefix`, `devicetype`), the name of a custom object type (`application`), and the aliases `vm`, `ip`, `feed`, `panel` and `network`. In the UI, the type list holds the types present in the graph (68 on the demo), the curated assets first, then one group per app.
 
-Example: only the tunnels that depend on the hub router, within 3 hops:
+Example: only the tunnels that depend on the hub router, within 3 hops. `Stamford-Yonkers` is there because both of its peers name the hub in their `wan_hub` custom field; follow only the curated layers to leave that link out:
 
 ```text
 $ manage.py blast_radius dmi01-scranton-rtr01 --types tunnel --max-depth 3
 Change on device dmi01-scranton-rtr01
 
-Impacted by the change (1)
-  Tunnels (1)
+Impacted by the change (2)
+  Tunnels (2)
     2  DMVPN-DM   via dmi01-scranton-rtr01 Tunnel0
+    3  Stamford-Yonkers   via dmi01-stamford-rtr01 > dmi01-stamford-rtr01 Tunnel1
 
 Depends on (0)
 
@@ -185,7 +217,9 @@ Contacts to notify (3)
   Pamela Halpert: Administrative contact of site DM-Scranton
 ```
 
-The same filters on the Impact tab: `/dcim/devices/9/impact/?target_types=vpn.tunnel&max_depth=3`.
+With `--layers physical,power,virtualization,services`, only `DMVPN-DM` is left.
+
+The same filters on the Impact tab: `/dcim/devices/9/impact/?target_types=vpn.tunnel&max_depth=3&layers=services&layers=physical`.
 
 The filters apply to both lists, "impacted by the change" and "depends on". The contacts follow the shown results.
 
@@ -193,21 +227,25 @@ Path mode is different: it lists paths, and the number of paths between two obje
 
 ## Performance
 
-Measured on the demo data (74 devices, 184 VMs, 450 graph nodes), NetBox 4.7.5 from source, Python 3.13, warm process:
+Measured on the demo data (74 devices, 184 VMs, 6,936 graph nodes), NetBox 4.7.5 from source, Python 3.13, `DEBUG` on, warm process, median of 5 runs:
 
 | Step | Time | SQL queries |
 |------|------|-------------|
-| `build_graph()` | 310 ms | 192 |
-| `dependency_graph()` and roots | 5 ms | 0 |
-| Change impact of the hub router (47 results) | 6 ms | 0 |
-| Change impact, max depth 1 | 2 ms | 0 |
-| Path mode, every path within 10 hops | 15 ms | 0 |
-| Failure simulation | 12 ms | 0 |
-| Single points of failure (one simulation per candidate) | 460 ms | 0 |
+| `build_graph()`, the five curated layers (450 nodes) | 420 ms | 192 |
+| `add_references_layer()` (6,936 nodes, 11,451 edges) | 420 ms | 140 |
+| `dependency_graph()` and roots | 100 ms | 0 |
+| `Explorer()`: all of the above, once per request | 850 ms | 330 |
+| Change impact of the hub router (114 results, 36 dependencies) | 25 ms | one per shown type, the first time |
+| Change impact, max depth 2, max results 20 | 20 ms | the same |
+| Path mode between two routers | 2 ms | 0 |
+| Single points of failure (curated layers only, one simulation per candidate) | 810 ms | 192 |
+
+The first request of a new process also loads the NetBox URL configuration and the GraphQL schema, about 10 s, whatever the plugin does.
 
 What this means:
 
-- **The build is the cost, the query is not.** On this data, max depth and max results save a few milliseconds of computation. What they save is the size of the answer: fewer rows, a lighter JSON response, and above all a smaller graph for the browser to draw, which is the first thing that becomes slow on a large answer.
+- **The build is the cost, the query is not.** On this data, max depth and max results save a few milliseconds of computation. What they save is the size of the answer: fewer rows, fewer names to load, a lighter JSON response, and above all a smaller graph for the browser to draw, which is the first thing that becomes slow on a large answer.
+- **The references layer doubles the build.** It reads every relation of every model, with one query per model or per field; the cost grows with the number of rows, not with the number of questions.
 - **On a large network, max depth also bounds the search.** Without it, a change impact visits the whole connected part of the graph below the source.
 - **The power layer is the slowest build step**: one query per cabled power port, because each `CablePath` resolves its destination on its own. A prefetch would remove most of these queries.
 - **The single points of failure page runs one simulation per candidate**, so its cost grows with the number of articulation points and power objects.
@@ -222,7 +260,7 @@ The Dependency explorer follows the two modes of Infrahub Graph Traversal (Infra
 | Each target with its path, select a result to highlight it | Each result with its path and relationship names, select a row to highlight it |
 | Path mode: shortest paths only, or every path | Path mode: shortest paths only, or every path within the max depth, up to the max paths |
 | `InfrahubReachableNodes` GraphQL query | `GET /api/plugins/blast-radius/dependencies/` |
-| The schema decides which relationships to follow | The layers decide, and cables are oriented from the roots |
+| The schema decides which relationships to follow | Every stored relation is followed; the curated layers decide where the field direction is wrong (cables oriented from the roots, tunnel roles), and the layer filter narrows the search |
 | Exposure, not impact | Change impact is exposure; failure simulation adds the redundancy rules that Infrahub leaves to custom checks |
 | Branch and time on every edge | Not available: the graph is the current state of NetBox |
 | Graph database (Neo4j), traversal in Cypher | Relational database, graph rebuilt in Python on each request |
@@ -231,11 +269,13 @@ The Dependency explorer follows the two modes of Infrahub Graph Traversal (Infra
 
 | Page | URL | Content |
 |------|-----|---------|
-| Impact tab | `/<object>/impact/` on devices, interfaces, circuits, provider networks, power panels and feeds, clusters, VMs, VM interfaces, tunnels, L2VPNs, VLANs, IP addresses | Filter bar (target types, max depth, max results), change impact with the dependency graph, impacted assets with their paths, what the object depends on, contacts to notify; buttons to simulate a failure and to open the explorer |
-| Dependencies tab | `/<object>/dependencies/` on 14 models | Direct relations, impact and context columns, with the storage pattern of each |
-| Dependency explorer | `/plugins/blast-radius/explorer/` | Dependencies mode and Path mode |
+| Impact tab | `/<object>/impact/` on every model with a page, plugin models included | Filter bar (target types, layers, max depth, max results), change impact with the dependency graph, impacted assets with their paths, what the object depends on, contacts to notify; buttons to simulate a failure and to open the explorer |
+| Dependencies tab | `/<object>/dependencies/` on every model with a page | Direct relations, impact and context columns, with the storage pattern of each |
+| Dependency explorer | `/plugins/blast-radius/explorer/` | Dependencies mode and Path mode. The object lists offer the curated assets; any object works as a source through `?source=<key>`, from its Impact tab or from a link, for example `?source=netbox_custom_objects.table3model:1` |
 | What if | `/plugins/blast-radius/what-if/` | Select devices, power panels, power feeds, circuits and cables, and simulate their failure |
 | Single points of failure | `/plugins/blast-radius/single-points-of-failure/` | Ranked list, filter by site, sort by devices, VMs or services, link to the simulation |
+
+A tab needs a URL route for its model; NetBox skips a tab without one. Custom object pages build their own routes, so they get no plugin tab: open a custom object in the explorer instead.
 
 The explorer, the What if page and the SPOF page are in the Plugins menu, under Blast Radius. The graphs use [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN). Select a result row to highlight its path; select a node to open the object.
 
@@ -245,9 +285,9 @@ All endpoints are read-only and return JSON. Objects are named by their key, `ap
 
 | Endpoint | Answer |
 |----------|--------|
-| `GET /api/plugins/blast-radius/devices/<id>/impact/?types=&max_depth=&max_results=` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
-| `GET /api/plugins/blast-radius/impact/?object=<key>&types=&max_depth=&max_results=` | Change impact of any object of the graph |
-| `GET /api/plugins/blast-radius/dependencies/?source=<key>&types=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
+| `GET /api/plugins/blast-radius/devices/<id>/impact/?types=&layers=&max_depth=&max_results=` | Change impact of a device: impacted assets with paths, what it depends on, contacts, graph, `truncated` flags |
+| `GET /api/plugins/blast-radius/impact/?object=<key>&types=&layers=&max_depth=&max_results=` | Change impact of any object of the graph, custom objects included |
+| `GET /api/plugins/blast-radius/dependencies/?source=<key>&types=&layers=&direction=downstream\|upstream\|any&max_depth=&max_results=` | Dependencies mode |
 | `GET /api/plugins/blast-radius/path/?a=<key>&b=<key>&max_hops=10&max_paths=10&shortest=true\|false` | Path mode |
 | `GET /api/plugins/blast-radius/devices/<id>/failure/` | Failure simulation of a device |
 
@@ -262,6 +302,9 @@ curl -s -H "Authorization: Bearer nbt_<key>.<token>" \
 manage.py blast_radius dmi01-scranton-rtr01                          # change impact of a device
 manage.py blast_radius dmi01-scranton-rtr01 --types tunnel --max-depth 3
 manage.py blast_radius feed:"Scranton Feed A" --types vm --max-results 10
+manage.py blast_radius site:DM-Scranton --types prefix,application   # any type, custom objects included
+manage.py blast_radius application:ERP --layers references           # what a custom object depends on
+manage.py blast_radius dcim.site:10                                  # any object by its key
 manage.py blast_radius --failure circuit:KKDG4923 circuit:1002840283  # failure of several objects
 manage.py blast_radius --path ncsu117-distswitch1 ncsu128-distswitch1  # paths between two objects
 manage.py blast_radius --path --all-paths --hops 10 A B              # every path within 10 hops
@@ -271,7 +314,7 @@ manage.py blast_radius_inventory                                     # what the 
 manage.py seed_blast_radius_demo                                     # add the demo objects (idempotent)
 ```
 
-A bare name is a device. Other objects take a prefix: `panel:`, `feed:`, `circuit:` (circuit ID), `network:` (provider network), `cable:` (cable ID), `cluster:`, `vm:`, `tunnel:`, `l2vpn:`, `vlan:` (VLAN ID).
+A bare name is a device. Other objects take a prefix: `panel:`, `feed:`, `circuit:` (circuit ID), `network:` (provider network), `cable:` (cable ID), `cluster:`, `vm:`, `tunnel:`, `l2vpn:`, `vlan:` (VLAN ID). Any other type works as `<type>:<name>`, with the same type names as `--types`: the object is found by `name`, else by `slug` (`devicetype:isr1111`), else by ID. `<app_label.model>:<id>` names any object by its graph key.
 
 ## Use it from Python
 
@@ -307,6 +350,7 @@ PLUGINS_CONFIG = {
         "root_provider_networks": True,
         "root_circuit_types": ["internet"],
         "role_tiers": ["core-switch", "router", "distribution-switch", "tor-switch", "access-switch"],
+        "reference_excluded_models": ["extras.journalentry", "extras.imageattachment"],
     },
 }
 ```
@@ -317,6 +361,7 @@ PLUGINS_CONFIG = {
 | `root_provider_networks` | `True` | Provider networks are roots |
 | `root_circuit_types` | `["internet"]` | Circuit type slugs that lead to an unmodeled network, so they are roots |
 | `role_tiers` | see above | Fallback for a site that reaches no root: its devices of the first role found in this list become roots |
+| `reference_excluded_models` | journal entries, image attachments | Model labels left out of the references layer. Add shared models that link too much for your use, for example `"extras.tag"` or `"tenancy.tenant"` |
 
 ## Installation
 
@@ -344,6 +389,7 @@ The NetBox demo data has cables, circuits and power outlets, but no tunnel, no L
 | Contacts | Existing Dunder-Mifflin contacts on the hub router, the cluster and the tunnel; `NCSU Network Operations` on the core switches and the dark fibers; `Level 3 NOC` on the MPLS circuits |
 | Custom field | `wan_hub`, an object custom field to a device, set on every branch router |
 | Journal | One entry on the hub router |
+| Custom objects | When `netbox-custom-objects` is installed: the type `application` with one field of each kind (`site` object, `servers` multi-object, `frontend` polymorphic object, `backends` polymorphic multi-object), and two applications, `ERP` on the Scranton VMs and `Voice` on the hub router and the voice VLAN |
 
 ## Tests
 
@@ -352,7 +398,9 @@ cd /path/to/netbox/netbox
 python manage.py test netbox_blast_radius --keepdb
 ```
 
-28 tests cover relation discovery (the four patterns), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), the filters (max depth, max results with the cut flag, target types that keep the path objects in the graph), type names, paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the API, and permissions (no view permission, hidden objects).
+44 tests cover relation discovery (the four patterns, generic keys found from the metadata, hidden reverse fields), redundancy (a dual-homed switch survives one core and one uplink), change impact (redundancy ignored, paths kept), the references layer (tags, device types, object custom fields, generic keys, excluded models), the parts of a result, the filters (max depth, max results with the cut flag, target types that keep the path objects in the graph, layers), type names, paths (direction and links), hub, spoke and peer tunnels, A and B power feeds, the Impact tab on any model, the explorer with any source, the API, and permissions (no view permission, hidden objects).
+
+3 of these tests need `netbox-custom-objects`: they build a custom object type with the four kinds of object fields and check the change impact and the direct relations through each kind. Without the plugin, they are skipped.
 
 ## Permissions
 
@@ -366,8 +414,15 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 
 - A dependency that NetBox does not hold does not exist for the plugin: BGP sessions, IGP adjacencies, MPLS LSPs, the underlay path of an overlay, application dependencies between VMs. The DMVPN tunnel rides on the Internet circuits, but nothing in NetBox says so.
 - The physical layer comes from traced cable paths. An incomplete path, an uncabled device or a missing patch panel changes the answer. A device with no cabled power port is assumed always powered.
-- LAGs, virtual chassis, FHRP groups, modules and console ports are not modeled as dependencies or as redundancy. Wireless links, virtual circuits and front-to-rear port mappings inside a device are not followed beyond what the cable path already holds.
-- Interfaces exist in the graph only when an IP, a tunnel, an L2VPN or a VLAN uses them. The physical layer is drawn between devices, not between interfaces.
+- LAGs, virtual chassis and FHRP groups are references, not redundancy: the failure simulation ignores them. Wireless links, virtual circuits and front-to-rear port mappings inside a device are not followed beyond what the cable path already holds.
+- The physical layer is drawn between devices, not between interfaces. Interfaces come from the references layer: an interface depends on its device and its cable, and an IP on its interface.
+
+**"The holder depends on what it references" is a rule of thumb.**
+
+- It is right for most fields: a device and its site, type, role, tenant and tags; a prefix and its scope; an application and its servers. It is wrong for some: a virtual chassis depends on its master device, and the master depends on its virtual chassis; a config context depends on the sites it applies to, when the devices of those sites depend on the config context. The curated layers fix the direction only for cables, power, clusters and tunnels.
+- Shared objects make long answers. A change on a tag, a tenant, a role or a device type reaches every object that uses it, and everything behind those objects. That is correct for change impact, but it can be thousands of rows. Use the type, layer and depth filters, or add the model to `reference_excluded_models`.
+- An answer through references can be surprising. The 12 branch routers name the hub router in their `wan_hub` custom field, so a change on the hub reaches the branches, their switches and their circuits. The data says so; the plugin cannot know whether `wan_hub` is a real dependency or a note.
+- Contacts stay in the context layer: they are notified, never traversed.
 
 **The orientation is a design choice.**
 
@@ -382,15 +437,17 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 
 **Scale and freshness.**
 
-- The graph is rebuilt on each request: 310 ms and 192 queries on 450 nodes. On tens of thousands of devices, it needs a cache refreshed on change events (NetBox `EVENTS_PIPELINE` or a background job), or a graph database. Apache AGE keeps PostgreSQL and adds Cypher; it pays off when users write their own traversals, or when the graph must follow NetBox branches.
+- The graph is rebuilt on each request: 0.85 s and 330 queries on 6,936 nodes, of which the references layer is half. On tens of thousands of devices, it needs a cache refreshed on change events (NetBox `EVENTS_PIPELINE` or a background job), or a graph database. Apache AGE keeps PostgreSQL and adds Cypher; it pays off when users write their own traversals, or when the graph must follow NetBox branches.
 - The single points of failure page runs one simulation per candidate and does not scale beyond a few thousand candidates.
 - The graph has no time and no branch: it cannot tell the impact of a planned change in a `netbox-branching` branch, as Infrahub does.
 
 **Engineering shortcuts.**
 
 - Only NetBox 4.7 is tested, with the demo data. `get_default_template()` and the `_path` and `_site` cached fields are NetBox internals, not the public plugin API.
-- The Dependency explorer lists every graph node in its selects; on a large instance it needs a search API instead.
-- The type filter in the UI accepts the models of the graph only (13 types).
+- Only `netbox-custom-objects` 1.0.0 is tested. The polymorphic multi-object fields of custom objects are read from the plugin link tables (`source`, `content_type_id`, `object_id` columns, table named `custom_objects_<id>_<field>`), an internal of that plugin. Custom object pages get no plugin tab.
+- The type of a custom object is named after its type (`application`), but its graph key uses the generated model name (`netbox_custom_objects.table3model:1`).
+- The Dependency explorer lists only the curated assets in its selects. Any other object needs its key in the URL; on a large instance, the selects need a search API instead.
+- The tabs are registered once, when NetBox starts. A model added later (a new plugin) needs a restart.
 
 [DEMO.md](DEMO.md#limits-and-next-steps) lists the next steps.
 
@@ -398,8 +455,9 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 
 ```text
 netbox_blast_radius/
-  graph.py          build_graph(): the five layers, node and edge attributes, contacts to notify
-  relations.py      discover_relations(), EDGE_CLASSES (impact or context)
+  graph.py          build_graph(): the five curated layers, node and edge attributes, describe(), contacts to notify
+  references.py     add_references_layer(): every other stored link, of every model
+  relations.py      discover_relations(), EDGE_CLASSES (impact or context), LINK_MODELS, ignored models
   impact.py         dependency graph, Limits, change impact, Dependencies mode, Path mode
   simulation.py     failure simulation, roots, single points of failure
   permissions.py    filters every answer by the objects the user may view
