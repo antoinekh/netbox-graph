@@ -247,15 +247,17 @@ Measured on the demo data (74 devices, 184 VMs, 6,936 graph nodes), NetBox 4.7.5
 
 | Step | Time | SQL queries |
 |------|------|-------------|
-| `build_graph()`, the five curated layers (450 nodes) | 225 ms | 97 |
+| `build_graph()`, the five curated layers (450 nodes) | 255 ms | 97 |
 | `add_references_layer()` (6,936 nodes, 11,451 edges) | 420 ms | 140 |
 | `dependency_graph()` and roots | 100 ms | 0 |
 | `Explorer()`: all of the above, once per process | 770 ms | 235 |
-| A page that reuses the graph: change log check and change impact of a site | 29 ms | 1 |
-| Change impact of the hub router (114 results, 36 dependencies) | 25 ms | one per shown type, the first time |
-| Change impact, max depth 2, max results 20 | 20 ms | the same |
-| Path mode between two routers | 2 ms | 0 |
-| Single points of failure (background job, one simulation per candidate) | 1.9 s in the worker | not measured |
+| A page that reuses the graph: change log check | 1 ms | 1 |
+| Change impact of the hub router or of a site (default 200 results) | 28 ms | 1, plus one per shown type the first time |
+| Path mode between two routers | 1 ms | 1 |
+| What if: failure of the hub router, or of a whole site | 90 ms | 1 to 2 |
+| What if search field, one search across the 17 types | 40 ms | 17 |
+| A logged change applied to the graph: one object, or the curated layers again | 40 ms, or 0.5 to 1 s | a few, or 97 |
+| Single points of failure (background job, one simulation per candidate) | 0.8 s | 114 |
 
 The first request of a new process also loads the NetBox URL configuration and the GraphQL schema, about 10 s, whatever the plugin does.
 
