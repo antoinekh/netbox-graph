@@ -28,7 +28,10 @@ uv venv --python 3.13 venv
 sed 's/psycopg\[c,pool\]/psycopg[binary,pool]/' requirements.txt > /tmp/netbox-requirements.txt
 VIRTUAL_ENV=$PWD/venv uv pip install -r /tmp/netbox-requirements.txt
 VIRTUAL_ENV=$PWD/venv uv pip install -e ../netbox-blast-radius
+VIRTUAL_ENV=$PWD/venv uv pip install netboxlabs-netbox-custom-objects==1.0.0
 ```
+
+`netboxlabs-netbox-custom-objects` is optional. `dev/configuration.py` enables it, so the demo and the tests cover custom objects. Without it, remove it from `PLUGINS`: the plugin still works, and the custom object tests are skipped.
 
 `psycopg[binary]` replaces `psycopg[c]` because `psycopg[c]` needs `pg_config` (the `libpq-dev` package) to build.
 
