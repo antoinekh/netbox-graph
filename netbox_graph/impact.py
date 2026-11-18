@@ -487,8 +487,10 @@ class Explorer:
         """The source, the results and every object on their paths; edges keep their real direction."""
         own = self.own_components(source)
         on_path = {key for path in paths for key in path} - own
+        # IP addresses would crowd the drawing, so only a searched-for address or the source is drawn.
         keys = {key for key in on_path | set(roles) if self.graph.nodes[key]["model"] != "ipam.ipaddress" or roles.get(key) == "target"}
-        describe(self.graph, keys | {source})
+        keys.add(source)
+        describe(self.graph, keys)
         states = {key: "path" for key in keys} | {key: role for key, role in roles.items() if key in keys} | {source: "source"}
 
         edges: dict[tuple[str, str], dict] = {}

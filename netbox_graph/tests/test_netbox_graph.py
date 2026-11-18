@@ -413,7 +413,7 @@ class DependenciesApiTest(TestCase):
         cls.core = make_device("core", "core-switch")
         cls.access = make_device("access", "access-switch")
         connect(cls.access, cls.core)
-        IPAddress.objects.create(address="192.0.2.10/24", assigned_object=make_interface(cls.access, "vlan10"))
+        cls.address = IPAddress.objects.create(address="192.0.2.10/24", assigned_object=make_interface(cls.access, "vlan10"))
 
     def test_returns_only_the_target_types_with_their_paths(self):
         self.add_permissions("dcim.view_device", "dcim.view_interface", "ipam.view_ipaddress")
@@ -465,6 +465,11 @@ class DependenciesApiTest(TestCase):
 
         path = response.json()["impacted"][0]["path"]
         self.assertEqual([step["asset"]["name"] for step in path], ["access", "hidden object", "192.0.2.10/24"])
+
+    def test_an_ip_address_source_is_drawn(self):
+        visual = Explorer().change_impact(self.address).visual
+
+        self.assertIn(f"ipam.ipaddress:{self.address.pk}", {node["id"] for node in visual["nodes"]})
 
 
 class ImpactTabTest(RedundantTopology, TestCase):
