@@ -1,13 +1,21 @@
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as distribution_version
 from typing import ClassVar
 
 from netbox.plugins import PluginConfig
+
+# The installed distribution metadata is the single source; the fallback covers a source checkout.
+try:
+    __version__ = distribution_version("netbox-graph")
+except PackageNotFoundError:
+    __version__ = "0.1.0"
 
 
 class NetBoxGraphConfig(PluginConfig):
     name = "netbox_graph"
     verbose_name = "NetBox Graph"
     description = "Explore NetBox as a graph: dependencies, the impact of a change, the effect of a failure"
-    version = "0.1.0"
+    version = __version__
     base_url = "graph"
     min_version = "4.7.0"
     max_version = "4.7.99"
