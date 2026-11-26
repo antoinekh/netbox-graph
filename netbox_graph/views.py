@@ -37,7 +37,8 @@ from .permissions import (
     visible_spofs,
 )
 from .relations import EdgeClass, Relation, discover_relations, is_ignored
-from .simulation import FAILABLE_MODELS, ImpactReport, SinglePointOfFailure, get_settings, simulate_failure
+from .settings import get_settings
+from .simulation import FAILABLE_MODELS, ImpactReport, SinglePointOfFailure, simulate_failure
 
 RELATIONS_SHOWN_PER_GROUP = 25
 
@@ -150,7 +151,7 @@ class ImpactView(generic.ObjectView):
     def get_extra_context(self, request, instance):
         with GRAPH.explorer() as explorer:
             # Always bound, so a first visit without parameters gets the default max results too.
-            form = LimitsForm(request.GET, types=explorer.types())
+            form = LimitsForm(request.GET, types=explorer.types)
             limits = form.limits() if form.is_valid() else Limits(max_results=max_results_from(None))
             context = {"base_template": get_default_template(instance), "limits_form": form}
             if explorer.contains(instance):
@@ -299,7 +300,7 @@ class WhatIfView(PermissionRequiredMixin, View):
         if form.is_valid():
             try:
                 with GRAPH.explorer() as explorer:
-                    report = simulate_failure(form.cleaned_data["objects"], explorer.graph)
+                    report = simulate_failure(form.cleaned_data["objects"], explorer.topology)
             except ValueError as error:
                 form.add_error("objects", str(error))
             else:
@@ -341,7 +342,7 @@ class ExplorerView(PermissionRequiredMixin, View):
                     "graph_sections": [PanelSection("Paths", path_rows(connection))] if connection.paths else [],
                 })
         else:
-            form = DependenciesForm(data, selected=selected, types=explorer.types())
+            form = DependenciesForm(data, selected=selected, types=explorer.types)
             if form.is_valid():
                 direction = Direction(form.cleaned_data["direction"] or Direction.DOWNSTREAM)
                 reach = explorer.dependencies_of(explorer.resolve(form.cleaned_data["source"]), direction, form.limits())

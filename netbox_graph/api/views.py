@@ -45,7 +45,7 @@ def reach_as_dict(reach: Reach) -> dict:
 
 def connection_as_dict(connection: Connection) -> dict:
     return {
-        "kind": connection.kind,
+        "kind": connection.kind.value,
         "start": asdict(connection.start) if connection.start else None,
         "end": asdict(connection.end) if connection.end else None,
         "paths": [[asdict(step) for step in path] for path in connection.paths],
@@ -131,7 +131,7 @@ class FailureView(APIView):
         objects = [viewable_object(request.user, key) for key in keys]
         try:
             with GRAPH.explorer() as explorer:
-                report = simulate_failure(objects, explorer.graph)
+                report = simulate_failure(objects, explorer.topology)
         except ValueError as error:
             raise ValidationError(str(error)) from error
         return Response(report_as_dict(visible_report(report, request.user)))

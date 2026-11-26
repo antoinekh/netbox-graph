@@ -30,14 +30,15 @@ python manage.py test netbox_graph --keepdb
 
 ```text
 netbox_graph/
-  graph.py          build_graph(): the five curated layers, node and edge attributes, describe(), contacts to notify
+  graph.py          build_graph(): the five curated layers, node and edge attributes, roots, describe(), contacts to notify
   references.py     add_references_layer(): every other stored link, of every model
   relations.py      discover_relations(), EDGE_CLASSES (impact or context), LINK_MODELS, ignored models
   impact.py         dependency graph, Limits, change impact, Dependencies mode, Path mode
   cache.py          the graph of the process, updated from the change log
-  simulation.py     failure simulation, roots, single points of failure
+  simulation.py     Topology, failure simulation, single points of failure
   jobs.py           the single points of failure background job
   permissions.py    filters every answer by the objects the user may view
+  settings.py       the plugin settings
   forms.py          filters of the Impact tab and the explorer, What if form
   views.py          tabs, explorer, What if and SPOF pages
   api/              REST endpoints

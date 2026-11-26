@@ -2,7 +2,8 @@ from core.choices import JobStatusChoices
 from core.models import Job
 from netbox.jobs import JobRunner, system_job
 
-from .simulation import SinglePointOfFailure, get_settings, single_points_of_failure, spof_from_data, spof_to_data
+from .settings import get_settings
+from .simulation import SinglePointOfFailure, single_points_of_failure, spof_from_data, spof_to_data
 
 # The shape of the stored result; the page ignores a result of another shape until the next run replaces it.
 RESULT_FORMAT = 2

@@ -16,7 +16,7 @@ from tenancy.models import ContactAssignment
 from virtualization.models import VirtualMachine
 from vpn.models import L2VPNTermination, TunnelTermination
 
-from .relations import edge_class_for
+from .settings import Settings
 
 
 class Layer(str, Enum):
@@ -104,7 +104,7 @@ def _url(obj: models.Model) -> str:
 
 def add_edge(graph: nx.MultiDiGraph, supplier: str, dependent: str, layer: Layer, relation: str, **attrs) -> None:
     """Edges point from what is needed to what needs it; `relation` is the model label that carries the link."""
-    graph.add_edge(supplier, dependent, layer=layer.value, edge_class=edge_class_for(relation).value, relation=relation, **attrs)
+    graph.add_edge(supplier, dependent, layer=layer.value, relation=relation, **attrs)
 
 
 def build_graph() -> nx.MultiDiGraph:
@@ -132,6 +132,41 @@ def physical_graph(graph: nx.MultiDiGraph) -> nx.MultiGraph:
     for u, v, data in layer_edges(graph, Layer.PHYSICAL):
         physical.add_edge(u, v, **data)
     return physical
+
+
+#
+# Roots: where traffic must be able to reach
+#
+
+def find_roots(physical: nx.MultiGraph, settings: Settings) -> set[str]:
+    roots = {key for key, data in physical.nodes(data=True) if data.get("role") in settings.root_roles}
+    if settings.root_provider_networks:
+        roots |= {key for key, data in physical.nodes(data=True) if data["model"] == "circuits.providernetwork"}
+    roots |= {key for key, data in physical.nodes(data=True) if data.get("circuit_type") in settings.root_circuit_types}
+
+    # A site that cannot reach any root uses its highest-tier devices as roots, so its devices still have a direction.
+    reachable = reachable_from(physical, roots)
+    devices_by_site: dict[str, list[str]] = defaultdict(list)
+    for key, data in physical.nodes(data=True):
+        if data["model"] == "dcim.device":
+            devices_by_site[data["site"]].append(key)
+    for devices in devices_by_site.values():
+        if reachable.intersection(devices):
+            continue
+        for role in settings.role_tiers:
+            tier = [key for key in devices if physical.nodes[key]["role"] == role]
+            if tier:
+                roots.update(tier)
+                break
+    return roots
+
+
+def reachable_from(physical: nx.MultiGraph, roots: Iterable[str]) -> set[str]:
+    reachable: set[str] = set()
+    for root in roots:
+        if root in physical and root not in reachable:
+            reachable |= nx.node_connected_component(physical, root)
+    return reachable
 
 
 #

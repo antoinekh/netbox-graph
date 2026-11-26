@@ -10,6 +10,7 @@ from ...impact import (
     Explorer,
     ImpactedAsset,
     Limits,
+    LinkKind,
     group_title,
     max_results_from,
     resolve_layers,
@@ -131,10 +132,10 @@ class Command(BaseCommand):
             self.stdout.write(f"  {contact.asset.name}: {contact.reason}")
 
     def print_connection(self, connection: Connection) -> None:
-        if connection.kind == "none":
+        if connection.kind == LinkKind.NONE:
             self.stdout.write("No link between these objects.")
             return
-        if connection.kind == "depends":
+        if connection.kind == LinkKind.DEPENDS:
             self.stdout.write(f"{connection.end.name} depends on {connection.start.name} ({len(connection.paths)} path(s)):")
         else:
             self.stdout.write(f"Neither object depends on the other; they are linked by {len(connection.paths)} path(s):")

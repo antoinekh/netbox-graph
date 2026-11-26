@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from enum import Enum
@@ -6,7 +6,6 @@ from enum import Enum
 import networkx as nx
 from dcim.models import Cable, Device
 from django.db import models
-from netbox.plugins import get_plugin_config
 from vpn.choices import TunnelTerminationRoleChoices
 
 from .graph import (
@@ -17,15 +16,16 @@ from .graph import (
     Reason,
     build_graph,
     contacts_for,
+    find_roots,
     interface_owner,
     layer_edges,
     listing,
     node_key,
     physical_graph,
+    reachable_from,
     reason_text,
 )
-
-PLUGIN_NAME = "netbox_graph"
+from .settings import Settings, get_settings
 
 # Objects whose failure the curated layers can follow. A tag, a tenant or a device type does not fail: a change on it
 # is a change impact question.
@@ -67,33 +67,6 @@ GROUPS: tuple[tuple[Layer, str], ...] = (
 
 
 @dataclass(frozen=True)
-class Settings:
-    root_roles: tuple[str, ...]
-    root_provider_networks: bool
-    root_circuit_types: tuple[str, ...]
-    role_tiers: tuple[str, ...]
-    reference_excluded_models: frozenset[str]
-    default_max_results: int | None
-    graph_max_age: int
-    graph_max_changes: int
-    spof_interval: int
-
-
-def get_settings() -> Settings:
-    return Settings(
-        root_roles=tuple(get_plugin_config(PLUGIN_NAME, "root_roles")),
-        root_provider_networks=get_plugin_config(PLUGIN_NAME, "root_provider_networks"),
-        root_circuit_types=tuple(get_plugin_config(PLUGIN_NAME, "root_circuit_types")),
-        role_tiers=tuple(get_plugin_config(PLUGIN_NAME, "role_tiers")),
-        reference_excluded_models=frozenset(get_plugin_config(PLUGIN_NAME, "reference_excluded_models")),
-        default_max_results=get_plugin_config(PLUGIN_NAME, "default_max_results") or None,
-        graph_max_age=get_plugin_config(PLUGIN_NAME, "graph_max_age"),
-        graph_max_changes=get_plugin_config(PLUGIN_NAME, "graph_max_changes"),
-        spof_interval=get_plugin_config(PLUGIN_NAME, "spof_interval"),
-    )
-
-
-@dataclass(frozen=True)
 class Impact:
     key: str
     model: str
@@ -131,48 +104,82 @@ class ImpactReport:
         return result
 
 
-#
-# Roots: where traffic must be able to reach
-#
+class Topology:
+    """What a failure simulation reads from the graph, gathered once per graph.
 
-def find_roots(physical: nx.MultiGraph, settings: Settings) -> set[str]:
-    roots = {key for key, data in physical.nodes(data=True) if data.get("role") in settings.root_roles}
-    if settings.root_provider_networks:
-        roots |= {key for key, data in physical.nodes(data=True) if data["model"] == "circuits.providernetwork"}
-    roots |= {key for key, data in physical.nodes(data=True) if data.get("circuit_type") in settings.root_circuit_types}
+    A simulation then visits only the objects next to what is down, instead of every edge of the graph: the single
+    points of failure run one simulation per candidate, so a scan per simulation grows with the square of the network.
+    """
 
-    # A site that cannot reach any root uses its highest-tier devices as roots, so its devices still have a direction.
-    reachable = _reachable(physical, roots)
-    devices_by_site: dict[str, list[str]] = defaultdict(list)
-    for key, data in physical.nodes(data=True):
-        if data["model"] == "dcim.device":
-            devices_by_site[data["site"]].append(key)
-    for devices in devices_by_site.values():
-        if reachable.intersection(devices):
-            continue
-        for role in settings.role_tiers:
-            tier = [key for key in devices if physical.nodes[key]["role"] == role]
-            if tier:
-                roots.update(tier)
-                break
-    return roots
+    def __init__(self, graph: nx.MultiDiGraph, settings: Settings | None = None):
+        self.graph = graph
+        self.physical = physical_graph(graph)
+        self.roots = find_roots(self.physical, settings or get_settings())
+        self.reachable = reachable_from(self.physical, self.roots)
 
+        self.cable_edges: dict[int, list[tuple[str, str, int]]] = defaultdict(list)
+        self.cable_ends: dict[int, set[str]] = defaultdict(set)
+        for u, v, key, data in self.physical.edges(keys=True, data=True):
+            for cable in data.get("cables", ()):
+                self.cable_edges[cable].append((u, v, key))
+                self.cable_ends[cable] |= {u, v}
 
-def _reachable(physical: nx.MultiGraph, roots: Iterable[str]) -> set[str]:
-    reachable: set[str] = set()
-    for root in roots:
-        if root in physical and root not in reachable:
-            reachable |= nx.node_connected_component(physical, root)
-    return reachable
+        self.power_inputs: dict[str, list[tuple[str, tuple[int, ...]]]] = defaultdict(list)
+        self.power_outputs: dict[str, list[str]] = defaultdict(list)
+        self.cable_consumers: dict[int, list[str]] = defaultdict(list)
+        for supplier, consumer, data in layer_edges(graph, Layer.POWER):
+            cables = data.get("cables", ())
+            self.power_inputs[consumer].append((supplier, cables))
+            self.power_outputs[supplier].append(consumer)
+            for cable in cables:
+                self.cable_consumers[cable].append(consumer)
+                self.cable_ends[cable] |= {supplier, consumer}
+
+        self.cluster_hosts: dict[str, list[str]] = defaultdict(list)
+        self.host_clusters: dict[str, list[str]] = defaultdict(list)
+        self.cluster_vms: dict[str, list[str]] = defaultdict(list)
+        self.host_vms: dict[str, list[str]] = defaultdict(list)
+        self.vm_cluster: dict[str, str] = {}
+        self.pinned: dict[str, str] = {}
+        for supplier, dependent, _ in layer_edges(graph, Layer.VIRTUALIZATION):
+            if graph.nodes[dependent]["model"] == "virtualization.cluster":
+                self.cluster_hosts[dependent].append(supplier)
+                self.host_clusters[supplier].append(dependent)
+            elif graph.nodes[supplier]["model"] == "dcim.device":
+                self.pinned[dependent] = supplier
+                self.host_vms[supplier].append(dependent)
+            else:
+                self.vm_cluster[dependent] = supplier
+                self.cluster_vms[supplier].append(dependent)
+
+        self.owner_interfaces: dict[str, list[str]] = defaultdict(list)
+        self.interface_addresses: dict[str, list[str]] = defaultdict(list)
+        self.interface_vlans: dict[str, list[str]] = defaultdict(list)
+        self.vlan_carriers: dict[str, list[str]] = defaultdict(list)
+        self.terminations: dict[str, list[tuple[str, dict]]] = defaultdict(list)
+        self.terminated: dict[str, list[str]] = defaultdict(list)
+        for source, target, data in layer_edges(graph, Layer.SERVICES):
+            relation = data["relation"]
+            if relation in INTERFACE_MODELS:
+                self.owner_interfaces[source].append(target)
+            elif relation == "ipam.vlan":
+                self.vlan_carriers[target].append(source)
+                self.interface_vlans[source].append(target)
+            elif relation in ("vpn.tunneltermination", "vpn.l2vpntermination"):
+                self.terminations[target].append((source, data))
+                self.terminated[source].append(target)
+            elif relation == "ipam.ipaddress":
+                self.interface_addresses[source].append(target)
 
 
 #
 # Simulation
 #
 
-def simulate_failure(objects: Iterable[models.Model], graph: nx.MultiDiGraph | None = None) -> ImpactReport:
+def simulate_failure(objects: Iterable[models.Model], topology: Topology | None = None) -> ImpactReport:
     """Fail the objects: a place fails its devices, a port fails its cable; raise ValueError when nothing can fail."""
-    graph = graph if graph is not None else build_graph()
+    topology = topology if topology is not None else Topology(build_graph())
+    graph = topology.graph
     failed_nodes: set[str] = set()
     failed_cables: dict[int, Cable] = {}
     reasons: dict[str, Reason] = {}
@@ -198,7 +205,9 @@ def simulate_failure(objects: Iterable[models.Model], graph: nx.MultiDiGraph | N
             failed_nodes.add(node_key(obj))
         else:
             raise ValueError(f"{obj._meta.verbose_name} {obj} is not part of the dependency graph")
-    return Simulation(graph, failed_nodes, failed_cables, reasons=reasons).run()
+    report = Simulation(topology, failed_nodes, failed_cables, reasons=reasons).run()
+    report.visual = impacted_subgraph(topology, report)
+    return report
 
 
 class Simulation:
@@ -206,16 +215,15 @@ class Simulation:
 
     def __init__(
         self,
-        graph: nx.MultiDiGraph,
+        topology: Topology,
         failed_nodes: set[str],
         failed_cables: dict[int, Cable],
-        settings: Settings | None = None,
         reasons: dict[str, Reason] | None = None,
     ):
-        self.graph = graph
+        self.topology = topology
+        self.graph = topology.graph
         self.failed_nodes = failed_nodes
         self.failed_cables = failed_cables
-        self.settings = settings or get_settings()
         self.reasons = reasons or {}
         self.impacted: dict[str, Impact] = {}
 
@@ -224,9 +232,7 @@ class Simulation:
         self.virtualization_loss()
         self.services_loss()
         self.contacts_to_notify()
-        report = ImpactReport(failed=self.failed_impacts(), impacted=list(self.impacted.values()))
-        report.visual = impacted_subgraph(self.graph, report)
-        return report
+        return ImpactReport(failed=self.failed_impacts(), impacted=list(self.impacted.values()))
 
     def mention(self, key: str) -> Mention:
         return Mention(key, self.graph.nodes[key]["name"])
@@ -240,6 +246,9 @@ class Simulation:
     def is_down(self, key: str) -> bool:
         return key in self.failed_nodes or (key in self.impacted and self.impacted[key].state == State.DOWN)
 
+    def down(self) -> list[str]:
+        return sorted(self.failed_nodes | {key for key, impact in self.impacted.items() if impact.state == State.DOWN})
+
     def failed_impacts(self) -> list[Impact]:
         impacts = [
             Impact(key, data["model"], data["name"], data["url"], data.get("site", ""), State.FAILED, self.reasons.get(key, ("selected",)))
@@ -252,98 +261,109 @@ class Simulation:
         ]
         return impacts
 
-    def edge_is_cut(self, data: dict) -> bool:
-        return any(cable in self.failed_cables for cable in data.get("cables", ()))
+    def is_cut(self, cables: tuple[int, ...]) -> bool:
+        return any(cable in self.failed_cables for cable in cables)
 
     def power_loss(self) -> set[str]:
-        """A powered object goes dark when every one of its power inputs is gone."""
-        inputs: dict[str, list[tuple[str, dict]]] = defaultdict(list)
-        for supplier, consumer, data in layer_edges(self.graph, Layer.POWER):
-            inputs[consumer].append((supplier, data))
-
+        """A powered object goes dark when every one of its power inputs is gone: failed supplier or cut cable."""
+        topology = self.topology
         dark = set(self.failed_nodes)
-        changed = True
-        while changed:
-            changed = False
-            for consumer, feeds in inputs.items():
-                if consumer in dark:
-                    continue
-                if all(supplier in dark or self.edge_is_cut(data) for supplier, data in feeds):
-                    dark.add(consumer)
-                    self.add(consumer, State.DOWN, "no power (fed by ", *listing(self.mention(supplier) for supplier, _ in feeds), ")")
-                    changed = True
+        # Only an object fed by a dark supplier or through a cut cable can lose its power.
+        pending = [consumer for key in dark for consumer in topology.power_outputs.get(key, ())]
+        pending += [consumer for cable in self.failed_cables for consumer in topology.cable_consumers.get(cable, ())]
+        while pending:
+            consumer = pending.pop()
+            inputs = topology.power_inputs[consumer]
+            if consumer in dark or not all(supplier in dark or self.is_cut(cables) for supplier, cables in inputs):
+                continue
+            dark.add(consumer)
+            self.add(consumer, State.DOWN, "no power (fed by ", *listing(self.mention(supplier) for supplier, _ in inputs), ")")
+            pending += topology.power_outputs.get(consumer, ())
         return dark
 
     def physical_loss(self, down: set[str]) -> None:
         """Objects that could reach a root before the failure and cannot anymore."""
-        physical = physical_graph(self.graph)
-        roots = find_roots(physical, self.settings)
-        before = _reachable(physical, roots)
-
-        physical.remove_nodes_from(down)
-        physical.remove_edges_from([(u, v, k) for u, v, k, data in physical.edges(keys=True, data=True) if self.edge_is_cut(data)])
-        after = _reachable(physical, roots)
-
-        isolated = before - after - down
+        topology = self.topology
+        cut = [edge for cable in self.failed_cables for edge in topology.cable_edges.get(cable, ())]
+        if not cut and not any(key in topology.physical for key in down):
+            return
+        isolated = self.isolated(nx.restricted_view(topology.physical, down, cut), down, cut)
         for key in sorted(isolated):
             self.add(key, State.DOWN, "isolated: no path left to a root")
 
         # A circuit with a dead device at one end carries no traffic, so its provider must know.
-        for key in physical.nodes:
-            if self.graph.nodes[key]["model"] != "circuits.circuit" or key in self.impacted:
+        ends = sorted(key for key in down | isolated | {end for u, v, _ in cut for end in (u, v)} if key in topology.physical)
+        circuits = {circuit for key in ends for circuit in topology.physical.adj[key] if self.graph.nodes[circuit]["model"] == "circuits.circuit"}
+        for circuit in sorted(circuits - down):
+            if neighbor := next((n for n in sorted(topology.physical.adj[circuit]) if self.is_down(n)), None):
+                self.add(circuit, State.DEGRADED, f"{self.graph.nodes[neighbor]['verbose_name']} ", self.mention(neighbor), " at one end is down")
+
+    def isolated(self, remaining: nx.MultiGraph, down: set[str], cut: list[tuple[str, str, int]]) -> set[str]:
+        """What reached a root before and no longer does.
+
+        Only what sat next to a failed object or a cut cable can lose its path, so the search starts there and stops at
+        the first root it meets, instead of walking the whole cabling from every root.
+        """
+        topology = self.topology
+        starts = {neighbor for key in down if key in topology.physical for neighbor in topology.physical.adj[key]}
+        starts |= {end for u, v, _ in cut for end in (u, v)}
+        safe: set[str] = set()
+        isolated: set[str] = set()
+        for start in sorted(starts - down):
+            if start in safe or start in isolated or start not in topology.reachable:
                 continue
-            for neighbor in physical_graph_neighbors(self.graph, key):
-                if self.is_down(neighbor):
-                    self.add(key, State.DEGRADED, f"{self.graph.nodes[neighbor]['verbose_name']} ", self.mention(neighbor), " at one end is down")
-                    break
+            component, queue, rooted = {start}, deque([start]), start in topology.roots
+            while queue and not rooted:
+                for neighbor in remaining.adj[queue.popleft()]:
+                    if neighbor in topology.roots or neighbor in safe:
+                        rooted = True
+                        break
+                    if neighbor not in component:
+                        component.add(neighbor)
+                        queue.append(neighbor)
+            if rooted:
+                safe |= component
+            else:
+                isolated |= component
+        return isolated
 
     def virtualization_loss(self) -> None:
-        hosts: dict[str, list[str]] = defaultdict(list)
-        pinned: dict[str, str] = {}
-        for supplier, dependent, _ in layer_edges(self.graph, Layer.VIRTUALIZATION):
-            if self.graph.nodes[dependent]["model"] == "virtualization.cluster":
-                hosts[dependent].append(supplier)
-            elif self.graph.nodes[supplier]["model"] == "dcim.device":
-                pinned[dependent] = supplier
-
-        for cluster, cluster_hosts in hosts.items():
-            down_hosts = [host for host in cluster_hosts if self.is_down(host)]
-            if not down_hosts:
-                continue
-            if len(down_hosts) == len(cluster_hosts):
+        topology = self.topology
+        for cluster in sorted({cluster for host in self.down() for cluster in topology.host_clusters.get(host, ())}):
+            hosts = topology.cluster_hosts[cluster]
+            down_hosts = [host for host in hosts if self.is_down(host)]
+            if len(down_hosts) == len(hosts):
                 self.add(cluster, State.DOWN, "every host is down")
             else:
-                self.add(cluster, State.DEGRADED, f"{len(down_hosts)} of {len(cluster_hosts)} hosts down: ", *listing(map(self.mention, down_hosts)))
+                self.add(cluster, State.DEGRADED, f"{len(down_hosts)} of {len(hosts)} hosts down: ", *listing(map(self.mention, down_hosts)))
 
-        for supplier, vm, _ in layer_edges(self.graph, Layer.VIRTUALIZATION):
-            if self.graph.nodes[vm]["model"] != "virtualization.virtualmachine":
-                continue
-            if vm in pinned and self.is_down(pinned[vm]):
-                self.add(vm, State.DOWN, "pinned to host ", self.mention(pinned[vm]), ", which is down")
-            elif self.graph.nodes[supplier]["model"] == "virtualization.cluster" and self.is_down(supplier):
-                self.add(vm, State.DOWN, "cluster ", self.mention(supplier), " is down")
+        down = self.down()
+        vms = {vm for key in down for vm in (*topology.host_vms.get(key, ()), *topology.cluster_vms.get(key, ()))}
+        for vm in sorted(vms):
+            host, cluster = topology.pinned.get(vm), topology.vm_cluster.get(vm)
+            if host and self.is_down(host):
+                self.add(vm, State.DOWN, "pinned to host ", self.mention(host), ", which is down")
+            elif cluster and self.is_down(cluster):
+                self.add(vm, State.DOWN, "cluster ", self.mention(cluster), " is down")
 
     def services_loss(self) -> None:
-        # Interfaces go down with their device or VM; VLANs go down when every interface that carries them is down.
-        for parent, interface, data in list(layer_edges(self.graph, Layer.SERVICES)):
-            if data["relation"] in INTERFACE_MODELS and self.is_down(parent):
-                self.add(interface, State.DOWN, self.mention(parent), " is down")
+        topology = self.topology
+        # Interfaces go down with their device or VM, and their IP addresses with them.
+        for owner in self.down():
+            for interface in topology.owner_interfaces.get(owner, ()):
+                self.add(interface, State.DOWN, self.mention(owner), " is down")
+        down = self.down()
+        for interface in down:
+            for address in topology.interface_addresses.get(interface, ()):
+                self.add(address, State.DOWN, "interface ", self.endpoint(interface), " is down")
 
-        carriers: dict[str, list[str]] = defaultdict(list)
-        terminations: dict[str, list[tuple[str, dict]]] = defaultdict(list)
-        for source, target, data in layer_edges(self.graph, Layer.SERVICES):
-            if data["relation"] == "ipam.vlan":
-                carriers[target].append(source)
-            elif data["relation"] in ("vpn.tunneltermination", "vpn.l2vpntermination"):
-                terminations[target].append((source, data))
-            elif data["relation"] == "ipam.ipaddress" and self.is_down(source):
-                self.add(target, State.DOWN, "interface ", self.endpoint(source), " is down")
-
-        for vlan, interfaces in carriers.items():
-            if all(self.is_down(interface) for interface in interfaces):
+        # A VLAN goes down when every interface that carries it is down.
+        for vlan in sorted({vlan for key in down for vlan in topology.interface_vlans.get(key, ())}):
+            if all(self.is_down(interface) for interface in topology.vlan_carriers[vlan]):
                 self.add(vlan, State.DOWN, "every interface carrying it is down")
 
-        for target, ends in terminations.items():
+        for target in sorted({target for key in self.down() for target in topology.terminated.get(key, ())}):
+            ends = topology.terminations[target]
             if self.graph.nodes[target]["model"] == "vpn.tunnel":
                 self.tunnel_loss(target, ends)
             else:
@@ -390,16 +410,6 @@ class Simulation:
             self.add(contact, State.NOTIFY, *reason)
 
 
-def physical_graph_neighbors(graph: nx.MultiDiGraph, key: str) -> set[str]:
-    return {
-        other
-        for u, v, data in [*graph.in_edges(key, data=True), *graph.out_edges(key, data=True)]
-        if data["layer"] == Layer.PHYSICAL.value
-        for other in (u, v)
-        if other != key
-    }
-
-
 #
 # Visualization: failed and impacted objects, plus their healthy physical neighbours
 #
@@ -420,18 +430,17 @@ def _drawn_owners(graph: nx.MultiDiGraph, key: str, nodes: dict[str, str]) -> li
     return owners[:1]
 
 
-def impacted_subgraph(graph: nx.MultiDiGraph, report: ImpactReport) -> dict:
+def impacted_subgraph(topology: Topology, report: ImpactReport) -> dict:
+    graph = topology.graph
     states = {impact.key: impact.state.value for impact in report.impacted}
     states.update({impact.key: State.FAILED.value for impact in report.failed if impact.key in graph})
     for cable in (impact for impact in report.failed if impact.model == "dcim.cable"):
-        cable_pk = int(cable.key.split(":")[1])
-        for u, v, data in graph.edges(data=True):
-            if cable_pk in data.get("cables", ()):
-                states.setdefault(u, "ok")
-                states.setdefault(v, "ok")
+        for end in topology.cable_ends.get(int(cable.key.split(":")[1]), ()):
+            states.setdefault(end, "ok")
     for key in list(states):
-        for neighbor in physical_graph_neighbors(graph, key):
-            states.setdefault(neighbor, "ok")
+        if key in topology.physical:
+            for neighbor in topology.physical.adj[key]:
+                states.setdefault(neighbor, "ok")
 
     def visual_owner(key: str) -> str:
         # Interfaces are drawn as their device or VM, so a tunnel links straight to the routers.
@@ -440,19 +449,22 @@ def impacted_subgraph(graph: nx.MultiDiGraph, report: ImpactReport) -> dict:
     def draws(key: str) -> bool:
         # A power feed with nothing plugged in only clutters the drawing.
         if graph.nodes[key]["model"] == "dcim.powerfeed":
-            return any(data["layer"] == Layer.POWER.value for _, _, data in graph.out_edges(key, data=True))
+            return key in topology.power_outputs
         return graph.nodes[key]["model"] in VISUAL_MODELS
 
     nodes = {key: state for key, state in states.items() if draws(key)}
+    # An edge is drawn when both ends are drawn: it starts at a drawn object or at an interface of one.
+    starts = set(nodes) | {interface for key in nodes for interface in topology.owner_interfaces.get(key, ())}
     edges: set[tuple[str, str, str]] = set()
-    for u, v, data in graph.edges(data=True):
-        # The drawing shows how a failure spreads, which only the curated layers model, and who to notify.
-        if data["layer"] == Layer.REFERENCES.value or (data["layer"] == Layer.CONTEXT.value and u not in nodes):
-            continue
-        for b in _drawn_owners(graph, v, nodes) if data["layer"] == Layer.CONTEXT.value else [visual_owner(v)]:
-            a = visual_owner(u)
-            if a != b and a in nodes and b in nodes:
-                edges.add((a, b, data["layer"]))
+    for u in starts:
+        for _, v, data in graph.out_edges(u, data=True):
+            # The drawing shows how a failure spreads, which only the curated layers model, and who to notify.
+            if data["layer"] == Layer.REFERENCES.value or (data["layer"] == Layer.CONTEXT.value and u not in nodes):
+                continue
+            for b in _drawn_owners(graph, v, nodes) if data["layer"] == Layer.CONTEXT.value else [visual_owner(v)]:
+                a = visual_owner(u)
+                if a != b and a in nodes and b in nodes:
+                    edges.add((a, b, data["layer"]))
     return {
         "nodes": [
             {
@@ -524,29 +536,29 @@ def spof_from_data(data: dict) -> SinglePointOfFailure:
 
 def single_points_of_failure(graph: nx.MultiDiGraph | None = None) -> list[SinglePointOfFailure]:
     """Articulation points of the cabling, single cables on a bridge, and power objects with no redundancy."""
-    graph = graph if graph is not None else build_graph()
-    settings = get_settings()
-    physical = nx.Graph(physical_graph(graph))
+    topology = Topology(graph if graph is not None else build_graph())
+    graph = topology.graph
+    physical = nx.Graph(topology.physical)
 
     candidates: list[tuple[str, str]] = [(key, "articulation point") for key in nx.articulation_points(physical)]
     candidates += [
         (key, "power")
         for key, data in graph.nodes(data=True)
-        if data["model"] in ("dcim.powerpanel", "dcim.powerfeed")
-        or (data["model"] == "dcim.device" and any(d["layer"] == Layer.POWER.value for _, _, d in graph.out_edges(key, data=True)))
+        if data["model"] in ("dcim.powerpanel", "dcim.powerfeed") or (data["model"] == "dcim.device" and key in topology.power_outputs)
     ]
 
     results: list[SinglePointOfFailure] = []
     for key, kind in candidates:
-        report = Simulation(graph, {key}, {}, settings).run()
+        report = Simulation(topology, {key}, {}).run()
         if report.count("dcim.device"):
             data = graph.nodes[key]
             results.append(SinglePointOfFailure(key, data["model"], data["name"], data["url"], data.get("site", ""), kind, report))
 
     for cable in _single_cable_bridges(graph, physical):
-        report = Simulation(graph, set(), {cable.pk: cable}, settings).run()
+        report = Simulation(topology, set(), {cable.pk: cable}).run()
         if report.count("dcim.device"):
-            site = cable.terminations.first()._site
+            # Prefetched: `first()` would ask the database again for each cable.
+            site = next((termination._site for termination in cable.terminations.all() if termination._site), None)
             results.append(SinglePointOfFailure(f"dcim.cable:{cable.pk}", "dcim.cable", f"Cable {cable}", cable.get_absolute_url(), site.name if site else "", "single cable", report))
 
     return sorted(results, key=lambda spof: (-spof.impacted_devices, spof.name))
@@ -558,4 +570,4 @@ def _single_cable_bridges(graph: nx.MultiDiGraph, physical: nx.Graph) -> list[Ca
     for u, v, data in layer_edges(graph, Layer.PHYSICAL):
         if frozenset((u, v)) in bridges and graph.number_of_edges(u, v) + graph.number_of_edges(v, u) == 1 and len(data["cables"]) == 1:
             cable_pks.add(data["cables"][0])
-    return list(Cable.objects.filter(pk__in=cable_pks))
+    return list(Cable.objects.filter(pk__in=cable_pks).prefetch_related("terminations___site"))

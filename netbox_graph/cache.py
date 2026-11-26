@@ -22,7 +22,7 @@ from .graph import Layer, add_key_node, build_graph
 from .impact import Explorer, _depend, dependency_graph
 from .references import ReferenceReader, add_references
 from .relations import LINK_MODELS
-from .simulation import get_settings
+from .settings import get_settings
 
 # A change on these models can move a cable orientation, a power path, a root, a tunnel role or a contact, which the
 # curated layers compute over the whole graph, so their layers are built again.

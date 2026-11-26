@@ -9,7 +9,8 @@ from utilities.forms.widgets import APISelect, APISelectMultiple
 
 from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, SEARCH_LAYERS, Limits, group_title, max_results_from
 from .permissions import viewable
-from .simulation import FAILABLE_MODELS, PORT_MODELS, get_settings
+from .settings import get_settings
+from .simulation import FAILABLE_MODELS, PORT_MODELS
 
 
 def type_choices(types: list[str]) -> list[tuple[str, list[tuple[str, str]]]]:

@@ -6,6 +6,10 @@ All notable changes to this project are documented here.
 
 - Fix a change that commits late in the change log: the graph cache reads again the keys it has not seen yet, so the change is no longer skipped until the next full build.
 - Fix the reason of a failure and of a contact to notify: an object that the user may not view is named as a hidden object.
+- Make change impact and Dependencies mode stop the search as soon as they hold more results than the max results, and load the names of the kept results only.
+- Make the failure simulation and the single points of failure read the graph once, then visit only the objects next to what is down; draw the failure only for the What if page and the API.
+- Read the contacts to notify, the type list and the single points of failure page permissions without a scan of the whole graph.
+- Move the settings to `settings.py` and the root search to `graph.py`, remove the unused edge class of the graph edges, and name the link kinds of Path mode with an `Enum`.
 - Shorten the documentation: `DEMO.md` keeps four scenarios, the README table keeps six questions, and the stale performance and next step text is corrected.
 - Fix an HTTP 500 error in the explorer and the API for a port mapping: a model without NetBox object permissions now uses the view permission of its model.
 

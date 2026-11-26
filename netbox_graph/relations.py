@@ -57,17 +57,6 @@ EDGE_CLASSES: dict[str, EdgeClass] = {
     "vpn.tunneltermination": EdgeClass.IMPACT,
     "vpn.l2vpn": EdgeClass.IMPACT,
     "vpn.l2vpntermination": EdgeClass.IMPACT,
-    # Context only (listed for readability, this is also the default)
-    "extras.tag": EdgeClass.CONTEXT,
-    "extras.journalentry": EdgeClass.CONTEXT,
-    "extras.imageattachment": EdgeClass.CONTEXT,
-    "extras.customfield": EdgeClass.CONTEXT,
-    "tenancy.tenant": EdgeClass.CONTEXT,
-    "tenancy.contact": EdgeClass.CONTEXT,
-    "tenancy.contactassignment": EdgeClass.CONTEXT,
-    "dcim.site": EdgeClass.CONTEXT,
-    "dcim.location": EdgeClass.CONTEXT,
-    "dcim.rack": EdgeClass.CONTEXT,
 }
 
 

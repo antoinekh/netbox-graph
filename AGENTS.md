@@ -16,14 +16,15 @@ The plugin has no database model and no migration. It reads NetBox, builds a gra
 ```text
 netbox_graph/
   __init__.py       PluginConfig, default settings, version
-  graph.py          build_graph(): curated layers, node and edge attributes, describe(), contacts
+  graph.py          build_graph(): curated layers, node and edge attributes, roots, describe(), contacts
   references.py     every other stored link between two objects, of any model
   relations.py      direct relations of one object, EDGE_CLASSES, LINK_MODELS, ignored models
   impact.py         dependency graph, roots orientation, Limits, change impact, dependencies, paths
   cache.py          one graph per process, updated from ObjectChange
-  simulation.py     failure simulation, roots, single points of failure
+  simulation.py     Topology, failure simulation, single points of failure
   jobs.py           the single points of failure background job
   permissions.py    filters every answer with the NetBox object permissions
+  settings.py       the plugin settings
   forms.py          Impact and explorer filters, What if form, object search
   views.py          Impact and Dependencies tabs, explorer, What if, SPOF page
   api/              REST endpoints

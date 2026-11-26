@@ -1,7 +1,8 @@
+import heapq
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import islice, pairwise
 
 import networkx as nx
@@ -13,10 +14,11 @@ from django.db import models
 from virtualization.models.virtualmachines import ComponentModel as VirtualMachineComponent
 from vpn.choices import TunnelTerminationRoleChoices
 
-from .graph import Layer, Reason, build_graph, contacts_for, describe, layer_edges, node_key, physical_graph, reason_text
+from .graph import Layer, Reason, build_graph, contacts_for, describe, find_roots, layer_edges, node_key, physical_graph, reason_text
 from .references import add_references_layer
 from .relations import is_ignored
-from .simulation import find_roots, get_settings
+from .settings import get_settings
+from .simulation import Topology
 
 # The assets of the curated layers: listed first, and offered in the explorer object lists. Every other
 # object is in the graph too, through the references layer.
@@ -42,6 +44,13 @@ PARTS: tuple[tuple[tuple[type[models.Model], ...], tuple[str, ...]], ...] = (
     ((VirtualMachineComponent,), ("virtualization.virtualmachine",)),
     ((ComponentTemplateModel, PortTemplateMapping), ("dcim.devicetype", "dcim.moduletype")),
 )
+
+@cache
+def part_owners(label: str) -> tuple[str, ...]:
+    """The models that an object of this model is part of; empty when it is not a part."""
+    model = apps.get_model(label)
+    return next((owners for bases, owners in PARTS if issubclass(model, bases)), ())
+
 
 # Layers a search can follow; the context layer only says who to notify.
 SEARCH_LAYERS = (Layer.PHYSICAL, Layer.POWER, Layer.VIRTUALIZATION, Layer.SERVICES, Layer.REFERENCES)
@@ -230,7 +239,7 @@ def group_assets(items: list[ImpactedAsset]) -> list[tuple[str, list[ImpactedAss
     for item in items:
         by_model[item.asset.model].append(item)
     return [
-        (group_title(model), sorted(by_model[model], key=lambda item: (item.hops, item.asset.name)))
+        (group_title(model), sorted(by_model[model], key=lambda item: (item.hops, item.asset.name, item.asset.key)))
         for model in sorted(by_model, key=model_order)
     ]
 
@@ -243,12 +252,6 @@ class Limits:
     max_results: int | None = None
     target_models: frozenset[str] = frozenset()
     layers: frozenset[str] = frozenset()
-
-    def apply(self, items: list["ImpactedAsset"]) -> tuple[list["ImpactedAsset"], bool]:
-        """Keep the closest results first; tell whether some were cut."""
-        if self.max_results is None or len(items) <= self.max_results:
-            return items, False
-        return items[: self.max_results], True
 
 
 NO_LIMITS = Limits()
@@ -292,12 +295,17 @@ class ChangeImpact:
         return group_assets(items)
 
 
+class LinkKind(str, Enum):
+    DEPENDS = "depends"  # `end` depends on `start`
+    LINKED = "linked"  # connected, but neither depends on the other
+    NONE = "none"
+
+
 @dataclass(frozen=True)
 class Connection:
     """Path mode: how two objects are linked, with every path found."""
 
-    # "depends": `end` depends on `start`; "linked": connected, but neither depends on the other; "none".
-    kind: str
+    kind: LinkKind
     start: Asset | None
     end: Asset | None
     paths: tuple[tuple[PathStep, ...], ...]
@@ -352,14 +360,20 @@ class Explorer:
                 linked.add_edge(u, v, layer=data["layer"], relation=data["relation"], label=data.get("label", ""))
         return linked
 
-    def forget_views(self) -> None:
-        """Drop the undirected views after a change; they are derived again on first use."""
-        for name in ("linked", "referenced", "everything"):
-            self.__dict__.pop(name, None)
+    @cached_property
+    def topology(self) -> Topology:
+        """What the failure simulations read, gathered once per graph."""
+        return Topology(self.graph)
 
+    @cached_property
     def types(self) -> list[str]:
         """The types of every object in the dependency graph, for a type filter."""
         return sorted({data["model"] for _, data in self.dependencies.nodes(data=True)}, key=model_order)
+
+    def forget_views(self) -> None:
+        """Drop what is derived from the graph after a change; it is derived again on first use."""
+        for name in ("linked", "referenced", "everything", "topology", "types"):
+            self.__dict__.pop(name, None)
 
     def asset(self, key: str) -> Asset:
         describe(self.graph, [key])
@@ -381,10 +395,8 @@ class Explorer:
 
     def parent(self, key: str) -> str | None:
         """The object that a component, a module, a port mapping or a component template is part of."""
-        model = apps.get_model(self.graph.nodes[key]["model"])
-        for bases, owners in PARTS:
-            if issubclass(model, bases):
-                return next((p for p in self.graph.predecessors(key) if self.graph.nodes[p]["model"] in owners), None)
+        if owners := part_owners(self.graph.nodes[key]["model"]):
+            return next((p for p in self.graph.predecessors(key) if self.graph.nodes[p]["model"] in owners), None)
         return None
 
     def own_components(self, key: str) -> set[str]:
@@ -407,22 +419,58 @@ class Explorer:
         graph = nx.subgraph_view(base, filter_edge=lambda u, v: base.edges[u, v]["layer"] in layers) if layers else base
         return graph.reverse(copy=False) if direction == Direction.UPSTREAM else graph
 
-    def _reach(self, key: str, direction: Direction, limits: Limits) -> list[ImpactedAsset]:
+    def _listed(self, target: str, graph: nx.Graph, seen: set[str], skipped: set[str], limits: Limits) -> bool:
+        """A result of the search: a part is listed only when its owner is not, unless its type was asked for."""
+        if target in skipped:
+            return False
+        if limits.target_models:
+            return self.graph.nodes[target]["model"] in limits.target_models
+        owner = self.parent(target)
+        # The owner of a part is found before it, or one hop after it, next to it.
+        return owner is None or owner in skipped or not (owner in seen or owner in graph.adj[target])
+
+    def _reach(self, key: str, direction: Direction, limits: Limits) -> tuple[list[ImpactedAsset], bool]:
+        """The closest results first, and whether some were cut.
+
+        A breadth-first search, one hop at a time, that stops as soon as it holds more results than the max: on a large
+        network a shared object reaches most of the graph, and only the closest results are kept anyway.
+        """
         graph = self._search_graph(direction, limits.layers)
-        paths = nx.single_source_shortest_path(graph, key, cutoff=limits.max_depth)
         skipped = {key} | self.own_components(key)
-        found = {
-            target: path for target, path in paths.items()
-            if target not in skipped and (not limits.target_models or self.graph.nodes[target]["model"] in limits.target_models)
-        }
-        # A component is part of its device: it is listed only when its device is not, unless its type was asked for.
-        found = {
-            target: path for target, path in found.items()
-            if self.graph.nodes[target]["model"] in limits.target_models or self.parent(target) not in found
-        }
-        describe(self.graph, {step for path in found.values() for step in path})
-        items = [ImpactedAsset(self.asset(target), len(path) - 1, self._steps(path, graph), tuple(path)) for target, path in found.items()]
-        return sorted(items, key=lambda item: (item.hops, item.asset.name))
+        previous: dict[str, str] = {}
+        seen, layer, found, depth = {key}, [key], [], 0
+        cap = None if limits.max_results is None else limits.max_results + 1
+
+        def order(target: str) -> tuple[tuple[int, int, str], int]:
+            return model_order(self.graph.nodes[target]["model"]), self.graph.nodes[target]["pk"]
+
+        while layer and (limits.max_depth is None or depth < limits.max_depth) and (cap is None or len(found) < cap):
+            depth += 1
+            next_layer = []
+            for node in layer:
+                for neighbor in graph.adj[node]:
+                    if neighbor not in seen:
+                        seen.add(neighbor)
+                        previous[neighbor] = node
+                        next_layer.append(neighbor)
+            listed = [target for target in next_layer if self._listed(target, graph, seen, skipped, limits)]
+            # The last hop can hold far more results than the max: only the first ones, in a stable order, need a name.
+            room = None if cap is None else cap - len(found)
+            found += sorted(listed, key=order) if room is None or len(listed) <= room else heapq.nsmallest(room, listed, key=order)
+            layer = next_layer
+
+        truncated = limits.max_results is not None and len(found) > limits.max_results
+        paths = {target: self._path_to(target, previous, key) for target in found[: limits.max_results]}
+        describe(self.graph, {step for path in paths.values() for step in path})
+        items = [ImpactedAsset(self.asset(target), len(path) - 1, self._steps(path, graph), tuple(path)) for target, path in paths.items()]
+        return sorted(items, key=lambda item: (item.hops, item.asset.name, item.asset.key)), truncated
+
+    @staticmethod
+    def _path_to(target: str, previous: dict[str, str], source: str) -> list[str]:
+        path = [target]
+        while path[-1] != source:
+            path.append(previous[path[-1]])
+        return path[::-1]
 
     def _require(self, obj: models.Model) -> str:
         key = node_key(obj)
@@ -432,7 +480,7 @@ class Explorer:
 
     def dependencies_of(self, obj: models.Model, direction: Direction = Direction.DOWNSTREAM, limits: Limits = NO_LIMITS) -> Reach:
         key = self._require(obj)
-        items, truncated = limits.apply(self._reach(key, direction, limits))
+        items, truncated = self._reach(key, direction, limits)
         reach = Reach(self.asset(key), direction, items, truncated)
         reach.visual = self.visual(key, {item.asset.key: "target" for item in items}, [item.keys for item in items])
         return reach
@@ -440,8 +488,8 @@ class Explorer:
     def change_impact(self, obj: models.Model, limits: Limits = NO_LIMITS) -> ChangeImpact:
         """What a change on the object impacts and what it depends on, within the limits, closest first."""
         key = self._require(obj)
-        dependents, dependents_truncated = limits.apply(self._reach(key, Direction.DOWNSTREAM, limits))
-        dependencies, dependencies_truncated = limits.apply(self._reach(key, Direction.UPSTREAM, limits))
+        dependents, dependents_truncated = self._reach(key, Direction.DOWNSTREAM, limits)
+        dependencies, dependencies_truncated = self._reach(key, Direction.UPSTREAM, limits)
         notified = {key} | {item.asset.key for item in dependents if item.asset.model != "ipam.ipaddress"}
         contacts = sorted(
             (Contact(self.asset(contact), reason) for contact, reason in contacts_for(self.graph, notified).items()),
@@ -456,11 +504,11 @@ class Explorer:
         """How two objects are linked: a dependency in one direction first, else a curated link, else a reference, else a shared context."""
         key_a, key_b = node_key(a), node_key(b)
         searches = [
-            ("depends", self.dependencies, key_a, key_b),
-            ("depends", self.dependencies, key_b, key_a),
-            ("linked", self.linked, key_a, key_b),
-            ("linked", self.referenced, key_a, key_b),
-            ("linked", self.everything, key_a, key_b),
+            (LinkKind.DEPENDS, self.dependencies, key_a, key_b),
+            (LinkKind.DEPENDS, self.dependencies, key_b, key_a),
+            (LinkKind.LINKED, self.linked, key_a, key_b),
+            (LinkKind.LINKED, self.referenced, key_a, key_b),
+            (LinkKind.LINKED, self.everything, key_a, key_b),
         ]
         for kind, graph, source, target in searches:
             paths = self._simple_paths(graph, source, target, max_hops, max_paths, shortest_only)
@@ -468,7 +516,7 @@ class Explorer:
                 describe(self.graph, {key for path in paths for key in path})
                 visual = self.visual(source, {target: "target"}, paths)
                 return Connection(kind, self.asset(source), self.asset(target), tuple(self._steps(path, graph) for path in paths), tuple(map(tuple, paths)), visual)
-        return Connection("none", None, None, (), (), {})
+        return Connection(LinkKind.NONE, None, None, (), (), {})
 
     def _simple_paths(self, graph: nx.Graph, source: str, target: str, max_hops: int, max_paths: int, shortest_only: bool) -> list[list[str]]:
         if source not in graph or target not in graph or not nx.has_path(graph, source, target):

@@ -9,20 +9,22 @@ Measured on the demo data (74 devices, 184 VMs, 6,936 graph nodes), NetBox 4.7.5
 | `dependency_graph()` and roots | 100 ms | 0 |
 | `Explorer()`: all of the above, once per process | 770 ms | 235 |
 | A page that reuses the graph: change log check | 1 ms | 1 |
-| Change impact of the hub router or of a site (default 200 results) | 28 ms | 1, plus one per shown type the first time |
+| Change impact of the hub router, a site or a tag (default 200 results) | 10 to 22 ms | 1, plus one per shown type the first time |
 | Path mode between two routers | 1 ms | 1 |
-| What if: failure of the hub router, or of a whole site | 90 ms | 1 to 2 |
+| `Topology` of the failure simulation, once per graph | 55 ms | 0 |
+| What if: failure of the hub router | 1 ms | 0 to 2 |
 | Search field of the explorer or What if (NetBox search index) | 15 to 21 ms | 5 to 9 |
 | A logged change applied to the graph: one object, or the curated layers again | 40 ms, or 0.5 to 1 s | a few, or 97 |
-| Single points of failure (background job, one simulation per candidate) | 0.8 s | 114 |
+| Single points of failure (background job, one simulation per candidate) | 0.11 s | 3 |
 
 The first request of a new process also loads the NetBox URL configuration and the GraphQL schema, about 10 s, whatever the plugin does.
 
 What this means:
 
-- **The build is the cost, the query is not.** So the graph is built once per process and updated from the change log. Max depth and max results save little computation; they keep the answer small: fewer rows, fewer names to load, a lighter JSON response, and a graph the browser can draw.
+- **The build is the cost, the query is not.** So the graph is built once per process and updated from the change log.
+- **Max results bounds the search.** The search stops one hop after it holds enough results, and loads the names of the kept results only. A change on a shared object (a tag, a site, a device type) stays fast on a large instance. Max depth bounds it too.
 - **The references layer is most of the build.** It reads every relation of every model, with one query per model or per field; the cost grows with the number of rows.
-- **On a large network, max depth also bounds the search.** Without it, a change impact visits the whole connected part of the graph below the source.
+- **A failure simulation visits only what is near the failure.** `Topology` reads the graph once; a simulation then starts from the failed objects, and looks for a root only from their neighbours.
 - **The single points of failure run in a background job**, because their cost grows with the number of candidates. The page shows the last result.
 
 ## At a larger scale
@@ -35,6 +37,8 @@ networkx alone, on synthetic graphs of the same shape (the database reads come o
 | ×10 | 70,000 | 110,000 | 3.3 s | 146 MiB | 177 ms | 1 ms |
 | ×50 | 350,000 | 550,000 | 21 s | 765 MiB | 0.7 s | 6 ms |
 | ×100 | 700,000 | 1.1 million | 46 s | 1.5 GiB | 2.9 s | 1 ms |
+
+The plugin itself, on 20 copies of the demo graph (138,700 nodes, 228,980 edges): change impact with 200 results 12 to 19 ms, `Topology` 0.6 s once, one failure simulation under 1 ms, and the single points of failure 0.8 s.
 
 With the build done once per process, the queries stay fast at ×100. What remains:
 

@@ -7,7 +7,7 @@ Change impact and Dependencies mode take four optional filters. **By default, an
 | Target types | Keep only these types in the results. The search still goes through the other types, so a tunnel two hops away through an interface is found, and its path shows the interface. | Target types | `types=tunnel,ipaddress` | `--types tunnel,ipaddress` |
 | Layers | Follow only the edges of these layers: `physical`, `power`, `virtualization`, `services`, `references`. Without `references`, the answer is the curated one. | Layers | `layers=physical,power` | `--layers physical,power` |
 | Max depth | Stop the search after this many hops | Max depth | `max_depth=3` | `--max-depth 3` (or `--hops 3`) |
-| Max results | Keep only the closest results, by hops then by name, and say that the list was cut. Empty: 200. 0: no limit. | Max results | `max_results=50`, `max_results=0` | `--max-results 50`, `--max-results 0` |
+| Max results | Keep only the closest results and say that the list was cut. The search stops one hop after it has enough results, so a shared object stays fast on a large instance. Within the last hop, the results are kept by type, then by ID. Empty: 200. 0: no limit. | Max results | `max_results=50`, `max_results=0` | `--max-results 50`, `--max-results 0` |
 
 Types accept any model: the label (`vpn.tunnel`, `ipam.prefix`), the short name when only one model has it (`tunnel`, `prefix`, `devicetype`), the name of a custom object type (`application`), and the aliases `vm`, `ip`, `feed`, `panel` and `network`. In the UI, the type list holds the types present in the graph (68 on the demo), the curated assets first, then one group per app.
 
