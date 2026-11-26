@@ -13,7 +13,7 @@ from ..cache import GRAPH
 from ..forms import object_label
 from ..graph import node_key
 from ..impact import ChangeImpact, Connection, Direction, Limits, Reach, max_results_from, resolve_layers, resolve_types
-from ..permissions import visible_change_impact, visible_connection, visible_reach, visible_report
+from ..permissions import viewable, visible_change_impact, visible_connection, visible_reach, visible_report
 from ..simulation import FAILABLE_MODELS, ImpactReport, simulate_failure
 
 
@@ -93,7 +93,7 @@ def viewable_object(user, key: str):
         model = apps.get_model(label)
     except (ValueError, LookupError) as error:
         raise ValidationError(f"{key!r} is not an object key like dcim.device:9") from error
-    return get_object_or_404(model.objects.restrict(user, "view"), pk=pk)
+    return get_object_or_404(viewable(model, user), pk=pk)
 
 
 class ObjectImpactView(APIView):

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from core.choices import ObjectChangeActionChoices
 from core.models import ObjectType
-from dcim.models import Cable, Device, DeviceRole, Interface, PowerFeed, PowerPanel, PowerPort, Site
+from dcim.models import Cable, Device, DeviceRole, FrontPort, Interface, PortMapping, PowerFeed, PowerPanel, PowerPort, RearPort, Site
 from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
@@ -656,6 +656,33 @@ class ReferencesTest(TestCase):
 
         self.assertEqual([r["id"] for r in explorer], [f"ipam.prefix:{self.prefix.pk}"])
         self.assertEqual(what_if, [])
+
+    def port_mapping_key(self) -> str:
+        rear = RearPort.objects.create(device=self.hub, name="rear", type="8p8c", positions=1)
+        front = FrontPort.objects.create(device=self.hub, name="front", type="8p8c")
+        return f"dcim.portmapping:{PortMapping.objects.create(front_port=front, rear_port=rear).pk}"
+
+    def test_model_without_object_permissions_uses_its_view_permission(self):
+        key = self.port_mapping_key()
+        self.add_permissions("dcim.view_device", "dcim.view_portmapping")
+
+        explorer = self.client.get(reverse("plugins:netbox_graph:explorer"), {"mode": "dependencies", "source": key, "direction": "upstream"})
+        api = self.client.get(reverse("plugins-api:netbox_graph-api:impact"), {"object": key})
+
+        self.assertEqual(explorer.status_code, 200)
+        self.assertIn("hub", {item.asset.name for item in explorer.context["reach"].items})
+        self.assertEqual(api.status_code, 200)
+
+    def test_model_without_object_permissions_is_hidden_without_its_view_permission(self):
+        key = self.port_mapping_key()
+        self.add_permissions("dcim.view_device")
+
+        explorer = self.client.get(reverse("plugins:netbox_graph:explorer"), {"mode": "dependencies", "source": key})
+        api = self.client.get(reverse("plugins-api:netbox_graph-api:impact"), {"object": key})
+
+        self.assertEqual(explorer.status_code, 200)
+        self.assertNotIn("reach", explorer.context)
+        self.assertEqual(api.status_code, 404)
 
     def test_api_rejects_an_unknown_layer(self):
         self.add_permissions("dcim.view_device")

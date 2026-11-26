@@ -8,6 +8,7 @@ from django.urls import reverse
 from utilities.forms.widgets import APISelect, APISelectMultiple
 
 from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, SEARCH_LAYERS, Limits, group_title, max_results_from
+from .permissions import viewable
 from .simulation import FAILABLE_MODELS, PORT_MODELS, get_settings
 
 
@@ -66,7 +67,7 @@ def viewable_objects(keys: list[str], user, accept: Callable[[str], bool]) -> di
             model = apps.get_model(label)
         except (LookupError, ValueError):
             continue
-        found |= {f"{label}:{obj.pk}": obj for obj in model.objects.restrict(user, "view").filter(pk__in=pks)}
+        found |= {f"{label}:{obj.pk}": obj for obj in viewable(model, user).filter(pk__in=pks)}
     return found
 
 

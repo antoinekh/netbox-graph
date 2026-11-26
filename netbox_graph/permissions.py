@@ -3,10 +3,19 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 from django.apps import apps
+from django.db import models
 
 from .impact import Asset, ChangeImpact, Connection, ImpactedAsset, PathStep, Reach
 from .relations import Relation
 from .simulation import ImpactReport, SinglePointOfFailure
+
+
+def viewable(model: type[models.Model], user) -> models.QuerySet:
+    """The objects of a model the user may view; a model without NetBox object permissions, such as a port mapping, uses its view permission."""
+    queryset = model.objects.all()
+    if hasattr(queryset, "restrict"):
+        return queryset.restrict(user, "view")
+    return queryset if user.has_perm(f"{model._meta.app_label}.view_{model._meta.model_name}") else queryset.none()
 
 
 def viewable_keys(user, keys: Iterable[str]) -> set[str]:
@@ -18,14 +27,7 @@ def viewable_keys(user, keys: Iterable[str]) -> set[str]:
 
     allowed: set[str] = set()
     for label, pks in pks_by_model.items():
-        model = apps.get_model(label)
-        queryset = model.objects.filter(pk__in=pks)
-        if hasattr(queryset, "restrict"):
-            visible = queryset.restrict(user, "view").values_list("pk", flat=True)
-        elif user.has_perm(f"{model._meta.app_label}.view_{model._meta.model_name}"):
-            visible = pks
-        else:
-            visible = ()
+        visible = viewable(apps.get_model(label), user).filter(pk__in=pks).values_list("pk", flat=True)
         allowed |= {f"{label}:{pk}" for pk in visible}
     return allowed
 
