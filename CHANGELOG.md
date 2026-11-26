@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Shorten the documentation: `DEMO.md` keeps four scenarios, the README table keeps six questions, and the stale performance and next step text is corrected.
 - Fix an HTTP 500 error in the explorer and the API for a port mapping: a model without NetBox object permissions now uses the view permission of its model.
 
 ## 0.1.0 - 2026-11-18

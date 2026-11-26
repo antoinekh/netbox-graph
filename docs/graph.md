@@ -18,33 +18,9 @@ Each process builds the graph once, on first use, then keeps it up to date (see 
 
 The curated layers give 450 nodes and 558 edges on the demo data. With the references layer, the `networkx.MultiDiGraph` has 6,936 nodes and 11,451 edges, built in about 0.8 s with 235 SQL queries.
 
-A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 2.5 s, three times the build, because of `__str__()` and `get_absolute_url()`. Real data from the demo:
+A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 2.5 s, three times the build, because of `__str__()` and `get_absolute_url()`.
 
-```python
-graph.nodes["dcim.device:9"]
-{'model': 'dcim.device', 'pk': 9, 'name': 'dmi01-scranton-rtr01', 'url': '/dcim/devices/9/',
- 'verbose_name': 'device', 'role': 'router', 'site': 'DM-Scranton', 'site_pk': 10}
-
-graph.nodes["ipam.prefix:68"]       # a references node, before describe()
-{'model': 'ipam.prefix', 'pk': 68, 'verbose_name': 'prefix'}
-
-# the prefix depends on its site, through the generic key `scope`
-('dcim.site:10', 'ipam.prefix:68', {'layer': 'references', 'edge_class': 'context', 'relation': 'scope'})
-
-# a cable from the router to its MPLS circuit
-('dcim.device:9', 'circuits.circuit:10',
- {'layer': 'physical', 'edge_class': 'impact', 'relation': 'dcim.cable', 'cables': (3,), 'label': 'GigabitEthernet0/0/0 - term Z'})
-
-# the PDU outlet that powers the router
-('dcim.device:41', 'dcim.device:9',
- {'layer': 'power', 'edge_class': 'impact', 'relation': 'dcim.poweroutlet', 'cables': (77,), 'label': 'Outlet 1 - PSU0'})
-
-# the hub termination of the DMVPN tunnel
-('dcim.interface:1641', 'vpn.tunnel:2',
- {'layer': 'services', 'edge_class': 'impact', 'relation': 'vpn.tunneltermination', 'role': 'hub'})
-```
-
-In a curated layer, `relation` is the NetBox model that holds the link (`cable`, `power outlet`, `tunnel termination`). In the references layer, it is the field name (`scope`, `device_type`, `wan_hub`, `servers`). The UI shows it as the relationship name. `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
+Each edge has a `layer`, an `edge_class` (impact or context) and a `relation`; a cable edge also has its `cables`. In a curated layer, `relation` is the NetBox model that holds the link (`cable`, `power outlet`, `tunnel termination`). In the references layer, it is the field name (`scope`, `device_type`, `wan_hub`, `servers`). The UI shows it as the relationship name. `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
 
 ## The references layer: every other relation
 

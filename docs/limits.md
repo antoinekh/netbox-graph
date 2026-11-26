@@ -44,4 +44,10 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 - The tabs are registered once, when NetBox starts. A model added later (a new plugin) needs a restart.
 - The permission filter removes the objects a user may not view and hides them in the paths, but the reason text of a simulated failure ("pinned to host X", "no power (fed by X)") and of a contact to notify names the objects it comes from, even when the user may not view them.
 
-[DEMO.md](../DEMO.md#limits-and-next-steps) lists the next steps.
+## Next steps
+
+- Impact of a planned change in a `netbox-branching` branch, before the merge, as Infrahub does.
+- An event rule or a check that blocks a change request on a single point of failure.
+- FHRP groups, LAGs and virtual chassis as redundancy in the failure simulation.
+- Routing relationships (BGP sessions, IGP adjacencies) as custom objects.
+- One shared graph process instead of one graph per web worker, and the cable orientation and power paths updated in place.

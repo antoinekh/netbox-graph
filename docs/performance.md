@@ -44,19 +44,11 @@ With the build done once per process, the queries stay fast at ×100. What remai
 
 ## Does it use a graph database?
 
-No. The plugin does not use [Apache AGE](https://age.apache.org/), the PostgreSQL extension that adds a graph and openCypher queries, or any other graph database. NetBox keeps its data in plain PostgreSQL tables. On each request, the plugin reads them with the Django ORM and builds the graph in Python memory with networkx.
+No. NetBox keeps its data in plain PostgreSQL tables. The plugin reads them with the Django ORM and keeps the graph in Python memory with networkx, built once per process and updated from the change log. It does not use [Apache AGE](https://age.apache.org/) or another graph database, for this PoC:
 
-Why not, for this PoC:
+- **The graph is small.** The demo has 6,936 nodes and 11,451 edges, and networkx answers a change impact in about 25 ms. The cost is the build, not the query.
+- **A graph database does not remove the build.** NetBox writes to its own tables, so the plugin must copy every object and relation into the graph store and keep the copy in sync. That is the same work as the in-memory graph, plus a second store to keep correct.
+- **It changes the database.** AGE is a PostgreSQL extension that needs a privileged user, and many managed PostgreSQL services do not offer it.
+- **The rules are Python.** Cable orientation from the roots, tunnel roles and redundancy stay in Python with or without a graph store.
 
-- **The graph is small.** The demo has 6,936 nodes and 11,451 edges. networkx answers a change impact in about 25 ms. A Cypher query would not answer faster at this size; the cost is the build (0.8 s, once per process), not the query.
-- **AGE does not remove the build.** NetBox writes to its own tables, not to an AGE graph. To use AGE, the plugin must copy every object and every relation into the graph, and keep the copy in sync on every change: a full load, then one update per change event. That is the same work as a graph cache, plus a second store to keep correct.
-- **It changes the database.** `CREATE EXTENSION age` needs a privileged user, and the library must be installed on the PostgreSQL server. Many managed PostgreSQL services do not offer AGE. A NetBox plugin that needs a database extension is harder to install than one that needs `pip install`.
-- **The rules are Python.** Cable orientation from the roots, tunnel roles and redundancy are not plain traversals. They stay in Python with or without a graph store.
-
-When AGE (or another graph store) starts to pay off:
-
-- The instance is large (hundreds of thousands of objects), so even a cached in-memory graph is too big or too slow to rebuild.
-- Users write their own traversals, with patterns, depths and filters, and openCypher is the language they want.
-- The graph must follow `netbox-branching` branches or keep a history, as Infrahub does with a branch and a time on every edge.
-
-The next step before a graph database is cheaper: keep the graph in memory between requests, and update it from NetBox change events (`EVENTS_PIPELINE`, or a background job). Plain PostgreSQL recursive queries (`WITH RECURSIVE`) are another option for one fixed traversal, without a new extension.
+A graph store starts to pay off with hundreds of thousands of objects, with traversals that users write themselves in openCypher, or with a graph that follows `netbox-branching` branches or keeps a history, as Infrahub does.

@@ -5,36 +5,26 @@ A proof-of-concept NetBox plugin that answers one question from the data already
 No plugin table: the plugin reads NetBox and builds a graph in memory with [networkx](https://networkx.org/), once per process, then keeps it up to date from the NetBox change log. The graph holds every relation between two NetBox objects: foreign keys, many-to-many fields, generic (polymorphic) keys, object custom fields, the models of other plugins and [custom objects](https://github.com/netboxlabs/netbox-custom-objects). Curated rules on top of it give a direction to cables, power, virtualization and tunnels.
 
 > [!IMPORTANT]
-> This is a proof of concept for NetBox 4.7, tested on the NetBox demo data plus a small seed of demo objects, with `netbox-custom-objects` 1.0.0. Read [the limits of this PoC](docs/limits.md) before you trust an answer. [DEMO.md](DEMO.md) shows nine scenarios with their real output.
+> This is a proof of concept for NetBox 4.7, tested on the NetBox demo data plus a small seed of demo objects, with `netbox-custom-objects` 1.0.0. Read [the limits of this PoC](docs/limits.md) before you trust an answer. [DEMO.md](DEMO.md) shows four scenarios with their real output.
 
 ## What it answers
 
 | Question | Where | Example from the demo |
 |----------|-------|-----------------------|
-| If I change A, which assets are impacted? | Impact tab, Dependency explorer, `netbox_graph A` | A change on `dmi01-scranton-rtr01` reaches 114 assets: the 12 branch routers that name it as their WAN hub and what sits behind them, the Scranton switch, ESXi hosts, cluster and 4 VMs, 2 tunnels, a voice L2VPN, 2 applications (custom objects) and 32 IP addresses |
-| Any type, any relation? | The same, on any object | A change on the site `DM-Scranton` reaches its 7 prefixes (generic `scope` key) and the 2 applications whose `site` field points to it |
-| Only some types, layers, within some hops? | The same, with the type, layer, depth and result filters | Only the tunnels within 3 hops of `dmi01-scranton-rtr01`: `DMVPN-DM` and `Stamford-Yonkers` |
+| If I change A, which assets are impacted? | Impact tab, Dependency explorer, `netbox_graph A` | A change on `dmi01-scranton-rtr01` reaches 114 assets: the 12 branch routers that name it as their WAN hub in a custom field, the Scranton switch, ESXi hosts, cluster and 4 VMs, 2 tunnels, a voice L2VPN, 2 applications (custom objects) and 32 IP addresses |
 | What does A depend on? | Impact tab, Dependency explorer | `dm-erp01` depends on its cluster, both ESXi hosts, the switch, the router, two circuits, the MPLS cloud, the PDU, a feed and a panel |
-| Which objects of type T sit behind A? | Dependency explorer, Dependencies mode | 4 virtual machines behind `Scranton Feed A` |
 | How are A and B linked? | Dependency explorer, Path mode | `ncsu117-distswitch1` and `ncsu128-distswitch1`: 2 paths of 8 hops, one through each core switch |
 | If A fails, what loses service? | What if page, `netbox_graph --failure A` | `ncsu-coreswitch1` fails: nothing, the buildings keep the second core switch |
 | Where are the single points of failure? | Single points of failure page | `Scranton Feed A`: 5 devices, 4 VMs, 2 services |
-| What is A directly linked to? | Dependencies tab, on every model | Forward and reverse fields, generic relations, object custom fields and custom object fields, each classed impact or context |
+| What is A directly linked to? | Dependencies tab, on every model | Forward and reverse fields, generic relations, object custom fields and custom object fields |
+
+The answers can be filtered by target type, layer, max depth and max results: see [docs/filters.md](docs/filters.md).
 
 ## Architecture
 
 ![Architecture: NetBox data, graph builder, two analyses, UI, API and CLI](docs/architecture.drawio.svg)
 
-- `graph.py` reads NetBox and builds one typed graph with five curated layers.
-- `references.py` adds the sixth layer: every other stored link between two objects, of any model.
-- `impact.py` turns it into a dependency graph and answers change impact, dependencies and paths.
-- `simulation.py` answers failures: power, reachability of the roots, redundancy, and single points of failure.
-- `relations.py` does not use the graph: it lists the direct relations of one NetBox object.
-- `permissions.py` filters every answer by what the user may view.
-- `cache.py` keeps the graph of each process up to date from the NetBox change log.
-- `jobs.py` runs the single points of failure in a NetBox background job.
-
-The diagrams in `docs/` are draw.io SVG files: open them in draw.io to edit them.
+The modules are listed in [docs/development.md](docs/development.md#code-layout). The diagrams in `docs/` are draw.io SVG files: open them in draw.io to edit them.
 
 ## Installation
 
@@ -66,5 +56,5 @@ The local development environment (NetBox from source, PostgreSQL and Redis in D
 | The demo data, the tests and the code layout | [docs/development.md](docs/development.md) |
 | The comparison with Infrahub Graph Traversal | [docs/infrahub.md](docs/infrahub.md) |
 | The limits of this PoC | [docs/limits.md](docs/limits.md) |
-| Nine demo scenarios with their real output | [DEMO.md](DEMO.md) |
+| Four demo scenarios with their real output | [DEMO.md](DEMO.md) |
 | The local development environment | [dev/README.md](dev/README.md) |

@@ -1,21 +1,10 @@
 # Configuration
 
+Add the plugin to `PLUGINS` in `configuration.py`. Every setting is optional: put the ones you change in `PLUGINS_CONFIG["netbox_graph"]`.
+
 ```python
 PLUGINS = ["netbox_graph"]
-
-PLUGINS_CONFIG = {
-    "netbox_graph": {
-        "root_roles": ["core-switch"],
-        "root_provider_networks": True,
-        "root_circuit_types": ["internet"],
-        "role_tiers": ["core-switch", "router", "distribution-switch", "tor-switch", "access-switch"],
-        "reference_excluded_models": ["extras.journalentry", "extras.imageattachment"],
-        "default_max_results": 200,
-        "graph_max_age": 3600,
-        "graph_max_changes": 500,
-        "spof_interval": 60,
-    },
-}
+PLUGINS_CONFIG = {"netbox_graph": {"root_roles": ["core-switch"]}}
 ```
 
 | Setting | Default | Meaning |
@@ -23,7 +12,7 @@ PLUGINS_CONFIG = {
 | `root_roles` | `["core-switch"]` | Device role slugs that traffic must reach |
 | `root_provider_networks` | `True` | Provider networks are roots |
 | `root_circuit_types` | `["internet"]` | Circuit type slugs that lead to an unmodeled network, so they are roots |
-| `role_tiers` | see above | Fallback for a site that reaches no root: its devices of the first role found in this list become roots |
+| `role_tiers` | `["core-switch", "router", "distribution-switch", "tor-switch", "access-switch"]` | Fallback for a site that reaches no root: its devices of the first role found in this list become roots |
 | `reference_excluded_models` | journal entries, image attachments | Model labels left out of the references layer. Add shared models that link too much for your use, for example `"extras.tag"` or `"tenancy.tenant"` |
 | `default_max_results` | `200` | Results kept when a page, the API or the command gives no max results; 0 or `None` means no limit |
 | `graph_max_age` | `3600` | Seconds after which a process builds its graph again, to catch the changes that the change log misses |
