@@ -20,6 +20,8 @@ What can fail: a device, a site, a location or a rack, a cable, an interface, a 
 5. **Services.** An interface is down with its device; a VLAN when every interface that carries it is down; a tunnel when every hub, a peer, or every spoke is down (degraded when some spokes are); an L2VPN when fewer than two terminations remain.
 6. **Contacts** of every failed or impacted object are listed with the reason to notify them.
 
+Within one simulation, the state of an object only gets worse: a degraded object can still go down, a down object stays down, and a failed object stays failed.
+
 ### Direct relations: the four storage patterns
 
 `discover_relations(obj)` works on any NetBox object, plugin object or custom object, by ORM introspection, without the graph:

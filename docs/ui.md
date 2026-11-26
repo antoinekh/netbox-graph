@@ -6,7 +6,7 @@
 | Dependencies tab | `/<object>/dependencies/` on every model with a page | Direct relations, impact and context columns, with the storage pattern of each |
 | Dependency explorer | `/plugins/graph/explorer/` | Dependencies mode and Path mode. The source and destination fields search every object of the graph as you type, custom objects included (`ERP (Application)`). A link can also give the source by its key: `?source=netbox_custom_objects.table3model:1` |
 | What if | `/plugins/graph/what-if/?objects=<key>` | One search field across every object that can fail; select one or more objects and simulate their failure. The Impact tab and the SPOF page link to it with the object selected |
-| Single points of failure | `/plugins/graph/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown; "Run now" (permission `core.add_job`) queues a run |
+| Single points of failure | `/plugins/graph/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown, and a run that failed after the result; "Run now" (permission `core.add_job`) queues a run, one at a time even when two users click at the same moment |
 
 A tab needs a URL route for its model; NetBox skips a tab without one. Custom object pages build their own routes, so they get no plugin tab: open a custom object in the explorer instead.
 
@@ -22,7 +22,7 @@ The graph follows the Infrahub Graph Traversal view, inside the NetBox look:
 - **Each object is a card** with its name and its type. The border tells its role: changed or failed (red), impacted or down (orange), depends on (indigo), result (purple), degraded (yellow), healthy (green), on a path (neutral). Only the source, a failed object and a single path end carry a badge.
 - **Links are thin and neutral.** A link from a curated layer is solid, a reference is dashed, a context link is dotted.
 - **The results are beside the graph.** Select a result to highlight its path in the NetBox primary colour, with the relationship name on each link, and to zoom to it. The list then shows the steps of the path. Filter the list by name. A row of the result tables below the graph does the same.
-- **Select an object** in the graph to highlight the path to it, or its direct links when it is not a result. Double-click it, or use the open button of the toolbar, to open its page.
+- **Select an object** in the graph to highlight the path to it, or its direct links when it is not a result. A second click on the selected result or object, or a click on the background, clears the selection. Double-click it, or use the open button of the toolbar, to open its page.
 - **Toolbar:** zoom out, fit, zoom in, direction, every relationship name, open the selected object.
 - A large answer starts at a readable zoom on the source, instead of a frame of dots. Fit shows everything.
 - The view follows the NetBox light and dark themes. Motion follows the reduced motion setting of the system.

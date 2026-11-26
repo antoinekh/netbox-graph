@@ -10,19 +10,18 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import Enum
 
-import networkx as nx
 from core.choices import ObjectChangeActionChoices
 from core.models import ObjectChange
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db.models import Max, Q
 
-from .graph import Layer, add_key_node, build_graph
-from .impact import Explorer, _depend, dependency_graph
-from .references import ReferenceReader, add_references
+from .impact import Explorer, GraphEdit
+from .references import Reference, ReferenceReader
 from .relations import LINK_MODELS
-from .settings import get_settings
+from .settings import Settings, get_settings
 
 # A change on these models can move a cable orientation, a power path, a root, a tunnel role or a contact, which the
 # curated layers compute over the whole graph, so their layers are built again.
@@ -69,92 +68,6 @@ def read_changes(rows: list[tuple[int, int, int, str]]) -> Changes:
     return changes
 
 
-def _references_into(graph: nx.MultiDiGraph, key: str, source: str | None = None) -> list[tuple[str, str, int]]:
-    return [
-        (target, key, edge_key)
-        for target, _, edge_key, data in graph.in_edges(key, keys=True, data=True)
-        if data["layer"] == Layer.REFERENCES.value and (source is None or data.get("source") == source)
-    ]
-
-
-def apply_changes(explorer: Explorer, changes: Changes) -> None:
-    """Update the graph in place: the references of each changed object, then the curated layers if needed."""
-    graph = explorer.graph
-    reader = ReferenceReader(get_settings().reference_excluded_models)
-    touched: set[str] = set()
-
-    for label, actions in changes.objects.items():
-        model = apps.get_model(label)
-        for pk, action in actions.items():
-            key = f"{label}:{pk}"
-            if key not in graph:
-                continue
-            touched.add(key)
-            # A renamed object gets its name loaded again when it is shown.
-            graph.nodes[key].pop("name", None)
-            graph.nodes[key].pop("url", None)
-            if action == ObjectChangeActionChoices.ACTION_DELETE:
-                graph.remove_node(key)
-            else:
-                graph.remove_edges_from(_references_into(graph, key))
-        alive = [pk for pk, action in actions.items() if action != ObjectChangeActionChoices.ACTION_DELETE]
-        if alive:
-            touched |= add_references(graph, reader.references_of(model, alive))
-
-    # A deleted link record does not say which object it linked, so every link of that model is read again.
-    for label in changes.link_models:
-        for target, holder, edge_key in [edge for key in list(graph) for edge in _references_into(graph, key, source=label)]:
-            graph.remove_edge(target, holder, edge_key)
-            touched.add(holder)
-        touched |= add_references(graph, reader.link_references(apps.get_model(label)))
-
-    if changes.curated:
-        _rebuild_curated(explorer)
-    else:
-        _update_dependencies(explorer, touched)
-    explorer.forget_views()
-
-
-def _rebuild_curated(explorer: Explorer) -> None:
-    """Build the curated layers again and keep the references layer, with the names already loaded."""
-    graph = build_graph()
-    for target, holder, data in explorer.graph.edges(data=True):
-        if data["layer"] == Layer.REFERENCES.value:
-            add_key_node(graph, target)
-            add_key_node(graph, holder)
-            graph.add_edge(target, holder, **data)
-    for key, data in explorer.graph.nodes(data=True):
-        if key in graph and "name" in data and "name" not in graph.nodes[key]:
-            graph.nodes[key].update(name=data["name"], url=data["url"])
-    explorer.graph = graph
-    explorer.dependencies = dependency_graph(graph)
-
-
-def _update_dependencies(explorer: Explorer, holders: set[str]) -> None:
-    """Re-derive the dependency edges into each changed holder, with the same rule as `dependency_graph`."""
-    dependencies = explorer.dependencies
-
-    def curated(a: str, b: str) -> bool:
-        return any(
-            dependencies.has_edge(u, v) and dependencies.edges[u, v]["layer"] != Layer.REFERENCES.value
-            for u, v in ((a, b), (b, a))
-        )
-
-    for holder in holders:
-        if holder not in explorer.graph:
-            if holder in dependencies:
-                dependencies.remove_node(holder)
-            continue
-        if holder in dependencies:
-            dependencies.remove_edges_from([
-                (target, holder) for target, _, data in dependencies.in_edges(holder, data=True)
-                if data["layer"] == Layer.REFERENCES.value
-            ])
-        for target, _, data in explorer.graph.in_edges(holder, data=True):
-            if data["layer"] == Layer.REFERENCES.value and not curated(target, holder):
-                _depend(dependencies, explorer.graph, target, holder, data)
-
-
 def missing_ranges(seen: Iterable[int], low: int, high: int) -> list[tuple[int, int]]:
     """The ranges of change log keys from `low` to `high`, both included, that are not in `seen`."""
     ranges: list[tuple[int, int]] = []
@@ -165,6 +78,55 @@ def missing_ranges(seen: Iterable[int], low: int, high: int) -> list[tuple[int, 
     if low <= high:
         ranges.append((low, high))
     return ranges
+
+
+@dataclass
+class Batch:
+    """The change log entries not read yet, and the position in the change log once they are applied."""
+
+    rows: list[tuple[int, int, int, str]]
+    changes: Changes
+    last_change: int
+    gaps: list[tuple[int, int]]
+
+
+class Update(Enum):
+    """What the graph cache does before a request."""
+
+    NONE = "none"
+    REFERENCES = "references"  # read again the references of the changed objects
+    CURATED = "curated"  # the same, then build the curated layers again
+    FULL = "full"  # build the whole graph again
+
+
+def choose_update(batch: Batch | None, settings: Settings) -> Update:
+    """The one place that decides how the graph follows the change log; no batch means that there is no usable graph."""
+    if batch is None:
+        return Update.FULL
+    if not batch.rows:
+        return Update.NONE
+    too_many = max(len(batch.rows), len(batch.gaps)) > settings.graph_max_changes
+    if too_many or batch.changes.schema:
+        return Update.FULL
+    return Update.CURATED if batch.changes.curated else Update.REFERENCES
+
+
+def plan(changes: Changes, update: Update) -> GraphEdit:
+    """Read from the database what the changes do to the graph; the graph itself is not touched here."""
+    reader = ReferenceReader(get_settings().reference_excluded_models)
+    changed: set[str] = set()
+    deleted: set[str] = set()
+    references: list[Reference] = []
+    for label, actions in changes.objects.items():
+        alive = [pk for pk, action in actions.items() if action != ObjectChangeActionChoices.ACTION_DELETE]
+        changed |= {f"{label}:{pk}" for pk in alive}
+        deleted |= {f"{label}:{pk}" for pk, action in actions.items() if action == ObjectChangeActionChoices.ACTION_DELETE}
+        if alive:
+            references += reader.references_of(apps.get_model(label), alive)
+    # A deleted link record does not say which object it linked, so every link of that model is read again.
+    for label in changes.link_models:
+        references += reader.link_references(apps.get_model(label))
+    return GraphEdit(frozenset(changed), frozenset(deleted), frozenset(changes.link_models), tuple(references), update is Update.CURATED)
 
 
 @dataclass
@@ -199,9 +161,24 @@ class GraphCache:
     def _sync(self) -> None:
         settings = get_settings()
         state = self._state
-        if state is None or time.monotonic() - state.built_at > settings.graph_max_age:
+        usable = state is not None and time.monotonic() - state.built_at <= settings.graph_max_age
+        batch = self._read_batch(state, settings) if usable else None
+        update = choose_update(batch, settings)
+        if update is Update.NONE:
+            return
+        if update is Update.FULL:
             self._build()
             return
+        try:
+            state.explorer.apply(plan(batch.changes, update))
+        except Exception:
+            # A graph changed halfway is never used again: the next request builds a new one.
+            self._state = None
+            raise
+        state.last_change, state.gaps = batch.last_change, batch.gaps
+
+    @staticmethod
+    def _read_batch(state: _State, settings: Settings) -> Batch:
         pending = Q(pk__gt=state.last_change)
         for low, high in state.gaps:
             pending |= Q(pk__range=(low, high))
@@ -210,21 +187,12 @@ class GraphCache:
             .order_by("pk")
             .values_list("pk", "changed_object_type_id", "changed_object_id", "action")[: settings.graph_max_changes + 1]
         )
-        if not rows:
-            return
-        changes = read_changes(rows)
-        if len(rows) > settings.graph_max_changes or changes.schema:
-            self._build()
-            return
-        # The graph reads the current state of each changed object, so the order of the changes does not matter.
-        apply_changes(state.explorer, changes)
         seen = {row[0] for row in rows}
-        last_change = max(state.last_change, rows[-1][0])
-        state.gaps = [gap for low, high in state.gaps for gap in missing_ranges(seen, low, high)]
-        state.gaps += missing_ranges(seen, state.last_change + 1, last_change)
-        state.last_change = last_change
-        if len(state.gaps) > settings.graph_max_changes:
-            self._build()
+        last_change = max(state.last_change, rows[-1][0]) if rows else state.last_change
+        gaps = [gap for low, high in state.gaps for gap in missing_ranges(seen, low, high)]
+        gaps += missing_ranges(seen, state.last_change + 1, last_change)
+        # The graph reads the current state of each changed object, so the order of the changes does not matter.
+        return Batch(rows, read_changes(rows), last_change, gaps)
 
     def _build(self) -> None:
         # Read the position in the change log first: a change made during the build is applied again, which is harmless.
@@ -235,5 +203,6 @@ class GraphCache:
         gaps = missing_ranges(recent, max(last_change - window + 1, 1), last_change)
         self._state = _State(Explorer(), last_change, time.monotonic(), gaps)
         self.builds += 1
+
 
 GRAPH = GraphCache()

@@ -11,6 +11,9 @@
         {% else %}
           Not computed yet. The background job runs when <code>manage.py rqworker</code> starts, then every {{ interval }} minutes.
         {% endif %}
+        {% if failed_run %}
+          <span class="text-danger">The last run failed {{ failed_run.completed|timesince }} ago: <a href="{{ failed_run.get_absolute_url }}">{{ failed_run.error|default:failed_run.get_status_display }}</a>.</span>
+        {% endif %}
         {% if pending %}
           <span class="badge text-bg-blue ms-1">Run {{ pending.get_status_display|lower }}</span>
         {% elif next_run %}

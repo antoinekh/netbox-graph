@@ -119,7 +119,7 @@ The graph has six layers. Five are curated by `graph.py`: physical, power, virtu
 
 `Simulation` runs a failure scenario layer by layer: power, reachability of the roots, clusters and VMs, tunnels, L2VPNs, VLANs and IP addresses. `single_points_of_failure()` runs one simulation per articulation point, per power object and per single cable bridge.
 
-`GraphCache` keeps one graph per process. It builds on first use and applies the changes read from `core.ObjectChange` before each request. A change on a curated model, a schema model, or more than `graph_max_changes` changes at once triggers a rebuild.
+`GraphCache` keeps one graph per process. It builds on first use and applies the changes read from `core.ObjectChange` before each request. `choose_update()` is the only place that decides between nothing, a references update, a curated rebuild and a full build. `Explorer.apply()` is the only change to a built graph; a change that fails halfway drops the graph. Only `describe()` and `mark_stale()` change the name state of a node.
 
 `permissions.py` filters every answer and every drawing with the objects the user may view. The graph itself is built without a user.
 

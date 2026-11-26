@@ -1,9 +1,10 @@
 import uuid
+from dataclasses import replace
 from io import StringIO
 from unittest import skipUnless
 from unittest.mock import patch
 
-from core.choices import ObjectChangeActionChoices
+from core.choices import JobStatusChoices, ObjectChangeActionChoices
 from core.models import ObjectChange, ObjectType
 from dcim.models import Cable, Device, DeviceRole, FrontPort, Interface, PortMapping, PowerFeed, PowerPanel, PowerPort, RearPort, Site
 from django.apps import apps
@@ -23,12 +24,14 @@ from virtualization.models import Cluster, ClusterType, VirtualMachine
 from vpn.choices import TunnelTerminationRoleChoices
 from vpn.models import Tunnel, TunnelTermination
 
-from netbox_graph.cache import GRAPH
+from netbox_graph.cache import GRAPH, Batch, Update, choose_update, read_changes
+from netbox_graph.graph import build_graph
 from netbox_graph.impact import Explorer, Limits, resolve_types
-from netbox_graph.jobs import SinglePointsOfFailureJob
+from netbox_graph.jobs import SinglePointsOfFailureJob, request_run
 from netbox_graph.management.commands.netbox_graph import Command
 from netbox_graph.relations import EdgeClass, RelationKind, discover_relations
-from netbox_graph.simulation import State, simulate_failure
+from netbox_graph.settings import get_settings
+from netbox_graph.simulation import Simulation, State, Topology, simulate_failure
 
 
 class TestCase(NetBoxTestCase):
@@ -278,6 +281,7 @@ class WhatIfTest(RedundantTopology, TestCase):
 
         drawn = {(node["label"], node["state"]) for node in response.context["report"].visual["nodes"]}
         self.assertTrue({("core1", "failed"), ("access", "ok"), ("NOC", "notify")} <= drawn)
+        self.assertContains(response, 'data-state="ok"')
 
     def test_page_simulates_the_selected_objects(self):
         self.add_permissions("dcim.view_device", "dcim.view_site")
@@ -350,6 +354,16 @@ class PowerTest(TestCase):
 
         self.assertEqual(impacted_names(report, "dcim.device"), set())
 
+    def test_a_state_only_gets_worse(self):
+        simulation = Simulation(Topology(build_graph()), set(), {})
+        key = f"dcim.device:{self.switch.pk}"
+
+        simulation.add(key, State.DEGRADED, "first")
+        simulation.add(key, State.DOWN, "second")
+        simulation.add(key, State.DEGRADED, "third")
+
+        self.assertEqual((simulation.impacted[key].state, simulation.impacted[key].reason), (State.DOWN, "second"))
+
     def test_both_panels_drop_the_switch(self):
         report = simulate_failure([self.panel_a, self.panel_b])
 
@@ -395,6 +409,23 @@ class SinglePointsOfFailureJobTest(TestCase):
             self.assertEqual(self.client.post(self.url()).status_code, 302)
 
         enqueue.assert_called_once()
+
+    def test_a_second_request_reuses_the_waiting_run(self):
+        first = request_run(self.user)
+
+        self.assertEqual(request_run(self.user).pk, first.pk)
+        self.assertEqual(SinglePointsOfFailureJob.get_jobs().filter(status=JobStatusChoices.STATUS_PENDING).count(), 1)
+
+    def test_page_shows_a_run_that_failed_after_the_result(self):
+        self.add_permissions("dcim.view_device")
+        SinglePointsOfFailureJob.enqueue(immediate=True)
+        failed = SinglePointsOfFailureJob.enqueue()
+        failed.terminate(status=JobStatusChoices.STATUS_ERRORED, error="worker lost")
+
+        response = self.client.get(self.url())
+
+        self.assertEqual(response.context["failed_run"], failed)
+        self.assertContains(response, "worker lost")
 
 
 class ImpactAndFailureApiTest(TestCase):
@@ -606,6 +637,46 @@ class GraphCacheTest(RedundantTopology, TestCase):
         change.pk = late_pk
         change.save(force_insert=True)
         self.assertEqual(self.dependents(site, "ipam.prefix"), {"198.51.100.0/24", "203.0.113.0/24"})
+
+    def test_a_logged_rename_shows_the_new_name(self):
+        prefix = Prefix.objects.create(prefix="198.51.100.0/24", scope=self.core1.site)
+        self.assertEqual(self.dependents(self.core1.site, "ipam.prefix"), {"198.51.100.0/24"})
+
+        prefix.prefix = "198.51.100.0/25"
+        prefix.save()
+        log_change(prefix, ObjectChangeActionChoices.ACTION_UPDATE, self.user)
+
+        self.assertEqual(self.dependents(self.core1.site, "ipam.prefix"), {"198.51.100.0/25"})
+
+    def test_a_change_that_fails_halfway_drops_the_graph(self):
+        self.dependents(self.core1.site, "ipam.prefix")
+        log_change(Prefix.objects.create(prefix="198.51.100.0/24", scope=self.core1.site), ObjectChangeActionChoices.ACTION_CREATE, self.user)
+        builds = GRAPH.builds
+
+        with patch.object(Explorer, "_derive_references", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.dependents(self.core1.site, "ipam.prefix")
+
+        self.assertEqual(self.dependents(self.core1.site, "ipam.prefix"), {"198.51.100.0/24"})
+        self.assertEqual(GRAPH.builds, builds + 1)
+
+    def test_one_rule_chooses_how_the_graph_follows_the_change_log(self):
+        settings = get_settings()
+        changes = read_changes([])
+        curated = replace(changes, curated=True)
+        schema = replace(changes, schema=True)
+        row = [(1, 1, 1, ObjectChangeActionChoices.ACTION_UPDATE)]
+        cases = [
+            (None, Update.FULL),
+            (Batch([], changes, 0, []), Update.NONE),
+            (Batch(row, changes, 1, []), Update.REFERENCES),
+            (Batch(row, curated, 1, []), Update.CURATED),
+            (Batch(row, schema, 1, []), Update.FULL),
+            (Batch(row * (settings.graph_max_changes + 1), changes, 1, []), Update.FULL),
+            (Batch(row, changes, 1, [(1, 1)] * (settings.graph_max_changes + 1)), Update.FULL),
+        ]
+        for batch, update in cases:
+            with self.subTest(batch=batch, update=update):
+                self.assertEqual(choose_update(batch, settings), update)
 
     def test_an_unlogged_change_waits_for_the_next_build(self):
         self.dependents(self.core1.site, "ipam.prefix")

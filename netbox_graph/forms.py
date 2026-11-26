@@ -1,5 +1,6 @@
 from collections import defaultdict
 from collections.abc import Callable
+from enum import StrEnum
 
 from django import forms
 from django.apps import apps
@@ -100,12 +101,25 @@ class DependenciesForm(ObjectChoicesMixin, LimitsForm):
     object_fields = ("source",)
 
 
+class ExplorerMode(StrEnum):
+    DEPENDENCIES = "dependencies"
+    PATH = "path"
+
+
+class PathChoice(StrEnum):
+    SHORTEST = "shortest"
+    ALL = "all"
+
+
 class PathForm(ObjectChoicesMixin, forms.Form):
     source = forms.ChoiceField()
     destination = forms.ChoiceField()
     max_depth = forms.IntegerField(required=False, min_value=1, max_value=30, initial=10)
     max_paths = forms.IntegerField(required=False, min_value=1, max_value=100, initial=10)
-    paths = forms.ChoiceField(required=False, choices=(("shortest", "Shortest paths only"), ("all", "Every path within the max depth")))
+    paths = forms.ChoiceField(
+        required=False,
+        choices=((PathChoice.SHORTEST, "Shortest paths only"), (PathChoice.ALL, "Every path within the max depth")),
+    )
     object_fields = ("source", "destination")
 
 

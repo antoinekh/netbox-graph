@@ -14,6 +14,7 @@ from .graph import (
     Layer,
     Mention,
     Reason,
+    Role,
     build_graph,
     contacts_for,
     find_roots,
@@ -47,6 +48,11 @@ class State(str, Enum):
     DOWN = "down"
     DEGRADED = "degraded"
     NOTIFY = "notify"
+
+
+# Within one simulation, the state of an object can only get worse: a degraded object can still go down, never back.
+# A failed object is not in this table: it stays failed.
+SEVERITY = {State.NOTIFY: 0, State.DEGRADED: 1, State.DOWN: 2}
 
 
 # Display order of the result groups: (layer, model label).
@@ -238,7 +244,9 @@ class Simulation:
         return Mention(key, self.graph.nodes[key]["name"])
 
     def add(self, key: str, state: State, *because: str | Mention) -> None:
-        if key in self.failed_nodes or key in self.impacted:
+        """The only writer of a state: an object that failed is left as it is, and a state only moves to a worse one."""
+        current = self.impacted.get(key)
+        if key in self.failed_nodes or (current is not None and SEVERITY[current.state] >= SEVERITY[state]):
             return
         data = self.graph.nodes[key]
         self.impacted[key] = Impact(key, data["model"], data["name"], data["url"], data.get("site", ""), state, because)
@@ -432,15 +440,15 @@ def _drawn_owners(graph: nx.MultiDiGraph, key: str, nodes: dict[str, str]) -> li
 
 def impacted_subgraph(topology: Topology, report: ImpactReport) -> dict:
     graph = topology.graph
-    states = {impact.key: impact.state.value for impact in report.impacted}
-    states.update({impact.key: State.FAILED.value for impact in report.failed if impact.key in graph})
+    states = {impact.key: Role(impact.state.value) for impact in report.impacted}
+    states.update({impact.key: Role.FAILED for impact in report.failed if impact.key in graph})
     for cable in (impact for impact in report.failed if impact.model == "dcim.cable"):
         for end in topology.cable_ends.get(int(cable.key.split(":")[1]), ()):
-            states.setdefault(end, "ok")
+            states.setdefault(end, Role.HEALTHY)
     for key in list(states):
         if key in topology.physical:
             for neighbor in topology.physical.adj[key]:
-                states.setdefault(neighbor, "ok")
+                states.setdefault(neighbor, Role.HEALTHY)
 
     def visual_owner(key: str) -> str:
         # Interfaces are drawn as their device or VM, so a tunnel links straight to the routers.
@@ -472,7 +480,7 @@ def impacted_subgraph(topology: Topology, report: ImpactReport) -> dict:
                 "label": graph.nodes[key]["name"],
                 "type": graph.nodes[key]["verbose_name"],
                 "model": graph.nodes[key]["model"],
-                "state": state,
+                "state": state.value,
                 "url": graph.nodes[key]["url"],
             }
             for key, state in nodes.items()

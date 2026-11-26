@@ -9,6 +9,11 @@ All notable changes to this project are documented here.
 - Make change impact and Dependencies mode stop the search as soon as they hold more results than the max results, and load the names of the kept results only.
 - Make the failure simulation and the single points of failure read the graph once, then visit only the objects next to what is down; draw the failure only for the What if page and the API.
 - Read the contacts to notify, the type list and the single points of failure page permissions without a scan of the whole graph.
+- Fix the "Run now" button of the single points of failure page: two requests at the same moment queue a single run. The page also shows a run that failed after the result.
+- Make the graph state explicit: the explorer is the only writer of its graph and drops a graph changed halfway, one rule chooses how the cache follows the change log, and each node has a name state, so a changed object keeps its last name until it is loaded again.
+- Make the failure simulation rule explicit: the state of an object only gets worse within one simulation.
+- Keep the selection of the graph view in one state: a second click on a selected object clears it, as for a result.
+- Name the drawing roles, the explorer modes and the path choices with an `Enum`.
 - Move the settings to `settings.py` and the root search to `graph.py`, remove the unused edge class of the graph edges, and name the link kinds of Path mode with an `Enum`.
 - Shorten the documentation: `DEMO.md` keeps four scenarios, the README table keeps six questions, and the stale performance and next step text is corrected.
 - Fix an HTTP 500 error in the explorer and the API for a port mapping: a model without NetBox object permissions now uses the view permission of its model.

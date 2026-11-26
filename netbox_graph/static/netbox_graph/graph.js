@@ -198,7 +198,8 @@ function drawNetBoxGraph() {
     return context.fillStyle;
   }
 
-  let vertical = false;
+  // "horizontal": hops are columns, left to right; "vertical": hops are rows, top to bottom.
+  let direction = "horizontal";
 
   function graphStyle() {
     const line = cssColor("--tblr-secondary", "#6b7280");
@@ -227,7 +228,7 @@ function drawNetBoxGraph() {
           "target-arrow-shape": directed ? "triangle" : "none",
           "arrow-scale": 0.7,
           "curve-style": "round-taxi",
-          "taxi-direction": vertical ? "vertical" : "horizontal",
+          "taxi-direction": direction,
           "taxi-turn": "50%",
           "taxi-radius": 10,
           "overlay-opacity": 0,
@@ -268,7 +269,7 @@ function drawNetBoxGraph() {
     ];
   }
 
-  const initial = positions(vertical);
+  const initial = positions(direction === "vertical");
   const graph = cytoscape({
     container: container,
     elements: [
@@ -352,21 +353,16 @@ function drawNetBoxGraph() {
   });
 
   //
-  // Selection: a result row or a node highlights the path from the source
+  // Selection: nothing, a path from the source (a result row, or the object at its end), or one object with its
+  // direct links. Every click asks for a target selection; `setSelection` is the only writer and draws it.
   //
 
   const own = new Set(data.own || []);
   const drawn = (id) => (own.has(id) ? data.source : id);
   const rows = [...document.querySelectorAll("[data-path]")];
   const openButton = toolbar.querySelector('[data-action="open"]');
-  let selectedPath = null;
-  let selectedNode = null;
-
-  function setSelectedNode(id) {
-    selectedNode = id ? graph.getElementById(id) : null;
-    cards.forEach((card, cardId) => card.classList.toggle("is-selected", cardId === id));
-    openButton.disabled = !(selectedNode && selectedNode.data("url"));
-  }
+  const NOTHING = { kind: "none", selected: null };
+  let selection = NOTHING;
 
   function markRows(path) {
     rows.forEach((row) => {
@@ -380,41 +376,62 @@ function drawNetBoxGraph() {
     });
   }
 
-  function clear() {
-    selectedPath = null;
-    cards.forEach((card) => card.classList.remove("is-faded"));
-    graph.edges().removeClass("is-faded is-on-path");
-    setSelectedNode(null);
-    markRows(null);
+  function drawnPath(path) {
+    return path.split(",").map(drawn).filter((id, index, all) => cards.has(id) && all.indexOf(id) === index);
   }
 
-  function highlight(ids, focus) {
-    const path = ids.map(drawn).filter((id, index, all) => cards.has(id) && all.indexOf(id) === index);
-    const onPath = new Set(path);
-    cards.forEach((card, id) => card.classList.toggle("is-faded", !onPath.has(id)));
-    graph.edges().removeClass("is-on-path").addClass("is-faded");
-    let highlighted = graph.collection();
+  function linksAlong(path) {
+    let links = graph.collection();
     for (let index = 1; index < path.length; index++) {
-      highlighted = highlighted.union(
+      links = links.union(
         graph.edges().filter((edge) => {
           const ends = [edge.data("source"), edge.data("target")];
           return ends.includes(path[index - 1]) && ends.includes(path[index]);
         }),
       );
     }
-    highlighted.removeClass("is-faded").addClass("is-on-path");
-    setSelectedNode(focus || path[path.length - 1]);
-    fit(highlighted.union(graph.collection(path.map((id) => graph.getElementById(id)))), true);
+    return links;
   }
 
-  function select(path, focus) {
-    if (selectedPath === path) {
-      clear();
-      return;
+  function isCurrent(target) {
+    return target.kind === selection.kind && (target.kind === "path" ? target.path === selection.path : target.id === selection.id);
+  }
+
+  function setSelection(target) {
+    // A path with no drawn object cannot be shown.
+    const path = target.kind === "path" ? drawnPath(target.path) : [];
+    if (target.kind === "path" && path.length === 0) {
+      target = NOTHING;
     }
-    selectedPath = path;
-    markRows(path);
-    highlight(path.split(","), focus);
+    let focus = null;
+    if (target.kind === "path") {
+      focus = { ids: new Set(path), links: linksAlong(path) };
+    } else if (target.kind === "node") {
+      const neighbourhood = graph.getElementById(target.id).closedNeighborhood();
+      focus = { ids: new Set(neighbourhood.nodes().map((node) => node.id())), links: neighbourhood.edges() };
+    }
+    const selected = target.kind === "path" ? target.focus || path[path.length - 1] : target.kind === "node" ? target.id : null;
+    selection = { ...target, selected };
+
+    cards.forEach((card, id) => {
+      card.classList.toggle("is-faded", Boolean(focus) && !focus.ids.has(id));
+      card.classList.toggle("is-selected", id === selected);
+    });
+    graph.edges().removeClass("is-on-path").toggleClass("is-faded", Boolean(focus));
+    if (focus) {
+      focus.links.removeClass("is-faded").addClass("is-on-path");
+    }
+    markRows(target.kind === "path" ? target.path : null);
+    const node = selected ? graph.getElementById(selected) : null;
+    openButton.disabled = !(node && node.data("url"));
+    if (target.kind === "path") {
+      fit(focus.links.union(graph.collection(path.map((id) => graph.getElementById(id)))), true);
+    }
+  }
+
+  // A second click on what is selected clears the selection.
+  function request(target) {
+    setSelection(isCurrent(target) ? NOTHING : target);
   }
 
   rows.forEach((row) => {
@@ -426,7 +443,7 @@ function drawNetBoxGraph() {
       if (event.target.closest("a")) {
         return;
       }
-      select(row.dataset.path);
+      request({ kind: "path", path: row.dataset.path });
       if (row.tagName === "TR") {
         stage.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "nearest" });
       }
@@ -435,22 +452,12 @@ function drawNetBoxGraph() {
 
   graph.on("tap", "node", (event) => {
     const id = event.target.id();
+    // An object at the end of a result shows that result; any other object shows its direct links.
     const row = rows.find((candidate) => candidate.tagName !== "TR" && drawn(candidate.dataset.path.split(",").pop()) === id);
+    request(row ? { kind: "path", path: row.dataset.path, focus: id } : { kind: "node", id });
     if (row) {
-      if (selectedPath !== row.dataset.path) {
-        select(row.dataset.path, id);
-      }
       row.scrollIntoView({ block: "nearest" });
-      return;
     }
-    // An object in the middle of a path, or a graph without results: show it with its direct links.
-    selectedPath = null;
-    markRows(null);
-    const neighbourhood = event.target.closedNeighborhood();
-    cards.forEach((card, cardId) => card.classList.toggle("is-faded", !neighbourhood.getElementById(cardId).length));
-    graph.edges().removeClass("is-on-path").addClass("is-faded");
-    neighbourhood.edges().removeClass("is-faded").addClass("is-on-path");
-    setSelectedNode(id);
   });
 
   graph.on("dbltap", "node", (event) => {
@@ -461,7 +468,7 @@ function drawNetBoxGraph() {
 
   graph.on("tap", (event) => {
     if (event.target === graph) {
-      clear();
+      setSelection(NOTHING);
     }
   });
 
@@ -492,38 +499,43 @@ function drawNetBoxGraph() {
     "zoom-in": () => zoomBy(1.25),
     "zoom-out": () => zoomBy(0.8),
     fit: () => fit(graph.elements(), true),
-    direction: (button) => {
-      vertical = !vertical;
-      const next = positions(vertical);
-      graph.style(graphStyle());
-      graph.maxZoom(MAX_FIT_ZOOM);
-      graph
-        .layout({
-          name: "preset",
-          positions: (node) => next.get(node.id()),
-          animate: !reducedMotion,
-          animationDuration: 320,
-          fit: true,
-          padding: FIT_PADDING,
-          stop: () => graph.maxZoom(MAX_ZOOM),
-        })
-        .run();
-      const label = vertical ? "Draw left to right" : "Draw top to bottom";
-      button.title = label;
-      button.setAttribute("aria-label", label);
-      button.querySelector("i").className = `mdi ${vertical ? "mdi-arrow-right" : "mdi-arrow-down"}`;
-    },
-    labels: (button) => {
-      const shown = button.getAttribute("aria-pressed") !== "true";
-      button.setAttribute("aria-pressed", String(shown));
-      graph.edges().toggleClass("with-label", shown);
-    },
+    direction: (button) => setDirection(direction === "vertical" ? "horizontal" : "vertical", button),
+    labels: (button) => setLabels(button.getAttribute("aria-pressed") !== "true", button),
     open: () => {
-      if (selectedNode && selectedNode.data("url")) {
-        window.location.href = selectedNode.data("url");
+      const node = selection.selected ? graph.getElementById(selection.selected) : null;
+      if (node && node.data("url")) {
+        window.location.href = node.data("url");
       }
     },
   };
+
+  function setDirection(target, button) {
+    direction = target;
+    const vertical = direction === "vertical";
+    const next = positions(vertical);
+    graph.style(graphStyle());
+    graph.maxZoom(MAX_FIT_ZOOM);
+    graph
+      .layout({
+        name: "preset",
+        positions: (node) => next.get(node.id()),
+        animate: !reducedMotion,
+        animationDuration: 320,
+        fit: true,
+        padding: FIT_PADDING,
+        stop: () => graph.maxZoom(MAX_ZOOM),
+      })
+      .run();
+    const label = vertical ? "Draw left to right" : "Draw top to bottom";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.querySelector("i").className = `mdi ${vertical ? "mdi-arrow-right" : "mdi-arrow-down"}`;
+  }
+
+  function setLabels(shown, button) {
+    button.setAttribute("aria-pressed", String(shown));
+    graph.edges().toggleClass("with-label", shown);
+  }
 
   toolbar.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-action]");

@@ -1,7 +1,7 @@
 import heapq
 from collections import defaultdict
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import Enum, StrEnum
 from functools import cache, cached_property
 from itertools import islice, pairwise
 
@@ -14,8 +14,23 @@ from django.db import models
 from virtualization.models.virtualmachines import ComponentModel as VirtualMachineComponent
 from vpn.choices import TunnelTerminationRoleChoices
 
-from .graph import Layer, Reason, build_graph, contacts_for, describe, find_roots, layer_edges, node_key, physical_graph, reason_text
-from .references import add_references_layer
+from .graph import (
+    Layer,
+    Reason,
+    Role,
+    add_key_node,
+    build_graph,
+    contacts_for,
+    copy_names,
+    describe,
+    find_roots,
+    layer_edges,
+    mark_stale,
+    node_key,
+    physical_graph,
+    reason_text,
+)
+from .references import Reference, add_references, add_references_layer
 from .relations import is_ignored
 from .settings import get_settings
 from .simulation import Topology
@@ -295,7 +310,7 @@ class ChangeImpact:
         return group_assets(items)
 
 
-class LinkKind(str, Enum):
+class LinkKind(StrEnum):
     DEPENDS = "depends"  # `end` depends on `start`
     LINKED = "linked"  # connected, but neither depends on the other
     NONE = "none"
@@ -325,8 +340,23 @@ def relation_name(relation: str) -> str:
         return relation
 
 
+@dataclass(frozen=True)
+class GraphEdit:
+    """What a batch of logged changes does to the graph, read from the database by the graph cache."""
+
+    changed: frozenset[str]  # objects whose references are read again
+    deleted: frozenset[str]
+    link_sources: frozenset[str]  # link models whose links are all read again
+    references: tuple[Reference, ...]
+    curated: bool  # build the curated layers again
+
+
 class Explorer:
-    """The NetBox graph and its dependency orientation, kept per process by the graph cache."""
+    """The NetBox graph and its dependency orientation, kept per process by the graph cache.
+
+    The explorer is the only writer of its graph: after the build, `apply` is the only change, and it drops what is
+    derived from the graph even when it fails halfway.
+    """
 
     def __init__(self, graph: nx.MultiDiGraph | None = None):
         if graph is None:
@@ -370,8 +400,75 @@ class Explorer:
         """The types of every object in the dependency graph, for a type filter."""
         return sorted({data["model"] for _, data in self.dependencies.nodes(data=True)}, key=model_order)
 
-    def forget_views(self) -> None:
-        """Drop what is derived from the graph after a change; it is derived again on first use."""
+    def apply(self, edit: GraphEdit) -> None:
+        """Change the graph after logged changes: the references of each changed object, then the curated layers if asked."""
+        try:
+            graph = self.graph
+            touched = {key for key in edit.changed | edit.deleted if key in graph}
+            for key in touched:
+                mark_stale(graph, key)
+            graph.remove_nodes_from(edit.deleted)
+            graph.remove_edges_from([
+                (target, key, edge_key)
+                for key in edit.changed if key in graph
+                for target, _, edge_key, data in graph.in_edges(key, keys=True, data=True)
+                if data["layer"] == Layer.REFERENCES.value
+            ])
+            if edit.link_sources:
+                links = [
+                    (target, holder, edge_key)
+                    for target, holder, edge_key, data in graph.edges(keys=True, data=True)
+                    if data["layer"] == Layer.REFERENCES.value and data.get("source") in edit.link_sources
+                ]
+                touched |= {holder for _, holder, _ in links}
+                graph.remove_edges_from(links)
+            # A link of a changed object can also come from its link model, which is read again as a whole.
+            touched |= add_references(graph, dict.fromkeys(edit.references))
+            if edit.curated:
+                self._rebuild_curated()
+            else:
+                self._derive_references(touched)
+        finally:
+            self._forget_derived()
+
+    def _rebuild_curated(self) -> None:
+        """Build the curated layers again and keep the references layer, with the names already loaded."""
+        graph = build_graph()
+        for target, holder, data in self.graph.edges(data=True):
+            if data["layer"] == Layer.REFERENCES.value:
+                add_key_node(graph, target)
+                add_key_node(graph, holder)
+                graph.add_edge(target, holder, **data)
+        copy_names(self.graph, graph)
+        self.graph = graph
+        self.dependencies = dependency_graph(graph)
+
+    def _derive_references(self, holders: set[str]) -> None:
+        """Derive again the dependency edges into each changed holder, with the same rule as `dependency_graph`."""
+        dependencies = self.dependencies
+
+        def curated(a: str, b: str) -> bool:
+            return any(
+                dependencies.has_edge(u, v) and dependencies.edges[u, v]["layer"] != Layer.REFERENCES.value
+                for u, v in ((a, b), (b, a))
+            )
+
+        for holder in holders:
+            if holder not in self.graph:
+                if holder in dependencies:
+                    dependencies.remove_node(holder)
+                continue
+            if holder in dependencies:
+                dependencies.remove_edges_from([
+                    (target, holder) for target, _, data in dependencies.in_edges(holder, data=True)
+                    if data["layer"] == Layer.REFERENCES.value
+                ])
+            for target, _, data in self.graph.in_edges(holder, data=True):
+                if data["layer"] == Layer.REFERENCES.value and not curated(target, holder):
+                    _depend(dependencies, self.graph, target, holder, data)
+
+    def _forget_derived(self) -> None:
+        """Drop what is derived from the graph; it is derived again on first use."""
         for name in ("linked", "referenced", "everything", "topology", "types"):
             self.__dict__.pop(name, None)
 
@@ -482,7 +579,7 @@ class Explorer:
         key = self._require(obj)
         items, truncated = self._reach(key, direction, limits)
         reach = Reach(self.asset(key), direction, items, truncated)
-        reach.visual = self.visual(key, {item.asset.key: "target" for item in items}, [item.keys for item in items])
+        reach.visual = self.visual(key, {item.asset.key: Role.TARGET for item in items}, [item.keys for item in items])
         return reach
 
     def change_impact(self, obj: models.Model, limits: Limits = NO_LIMITS) -> ChangeImpact:
@@ -495,7 +592,7 @@ class Explorer:
             (Contact(self.asset(contact), reason) for contact, reason in contacts_for(self.graph, notified).items()),
             key=lambda contact: contact.asset.name,
         )
-        roles = {item.asset.key: "dependency" for item in dependencies} | {item.asset.key: "dependent" for item in dependents}
+        roles = {item.asset.key: Role.DEPENDENCY for item in dependencies} | {item.asset.key: Role.DEPENDENT for item in dependents}
         impact = ChangeImpact(self.asset(key), dependents, dependencies, contacts, dependents_truncated, dependencies_truncated)
         impact.visual = self.visual(key, roles, [item.keys for item in [*dependents, *dependencies]])
         return impact
@@ -514,7 +611,7 @@ class Explorer:
             paths = self._simple_paths(graph, source, target, max_hops, max_paths, shortest_only)
             if paths:
                 describe(self.graph, {key for path in paths for key in path})
-                visual = self.visual(source, {target: "target"}, paths)
+                visual = self.visual(source, {target: Role.TARGET}, paths)
                 return Connection(kind, self.asset(source), self.asset(target), tuple(self._steps(path, graph) for path in paths), tuple(map(tuple, paths)), visual)
         return Connection(LinkKind.NONE, None, None, (), (), {})
 
@@ -534,15 +631,16 @@ class Explorer:
     # Visualization
     #
 
-    def visual(self, source: str, roles: dict[str, str], paths: list) -> dict:
+    def visual(self, source: str, roles: dict[str, Role], paths: list) -> dict:
         """The source, the results and every object on their paths; edges keep their real direction."""
         own = self.own_components(source)
         on_path = {key for path in paths for key in path} - own
         # IP addresses would crowd the drawing, so only a searched-for address or the source is drawn.
-        keys = {key for key in on_path | set(roles) if self.graph.nodes[key]["model"] != "ipam.ipaddress" or roles.get(key) == "target"}
+        keys = {key for key in on_path | set(roles) if self.graph.nodes[key]["model"] != "ipam.ipaddress" or roles.get(key) == Role.TARGET}
         keys.add(source)
         describe(self.graph, keys)
-        states = {key: "path" for key in keys} | {key: role for key, role in roles.items() if key in keys} | {source: "source"}
+        # The source wins over a result role, and a result role over "on a path".
+        states = {key: Role.PATH for key in keys} | {key: role for key, role in roles.items() if key in keys} | {source: Role.SOURCE}
 
         edges: dict[tuple[str, str], dict] = {}
         for path in paths:
@@ -565,7 +663,7 @@ class Explorer:
                     "label": self.asset(key).name,
                     "type": self.graph.nodes[key]["verbose_name"],
                     "model": self.graph.nodes[key]["model"],
-                    "state": states[key],
+                    "state": states[key].value,
                     "url": self.graph.nodes[key]["url"],
                 }
                 for key in sorted(keys)

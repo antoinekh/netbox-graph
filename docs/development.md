@@ -22,7 +22,7 @@ cd /path/to/netbox/netbox
 python manage.py test netbox_graph --keepdb
 ```
 
-72 tests cover relation discovery, the references layer, change impact and its filters, paths, tunnels, power redundancy, the failure simulation, the graph cache, the single points of failure job, the pages, the API and the permissions.
+78 tests cover relation discovery, the references layer, change impact and its filters, paths, tunnels, power redundancy, the failure simulation, the graph cache, the single points of failure job, the pages, the API and the permissions.
 
 3 of these tests need `netbox-custom-objects`: they build a custom object type with the four kinds of object fields and check the change impact and the direct relations through each kind. Without the plugin, they are skipped.
 

@@ -12,8 +12,8 @@ from netbox.views import generic
 from utilities.views import ViewTab, get_default_template, register_model_view
 
 from .cache import GRAPH
-from .forms import DependenciesForm, LimitsForm, PathForm, WhatIfForm, viewable_objects
-from .graph import node_key
+from .forms import DependenciesForm, ExplorerMode, LimitsForm, PathChoice, PathForm, WhatIfForm, viewable_objects
+from .graph import Role, node_key
 from .impact import (
     DIRECTION_LABELS,
     NO_LIMITS,
@@ -27,7 +27,7 @@ from .impact import (
     group_title,
     max_results_from,
 )
-from .jobs import SinglePointsOfFailureJob, latest_result, next_run, pending_run
+from .jobs import failed_run, latest_result, next_run, pending_run, request_run
 from .permissions import (
     visible_change_impact,
     visible_connection,
@@ -63,10 +63,10 @@ def report_context(report: ImpactReport, user) -> dict:
 
 
 # (label, node state): the graph styles each state, so the legend and the cards share one colour.
-FAILURE_LEGEND = (("Failed", "failed"), ("Down", "down"), ("Degraded", "degraded"), ("Healthy neighbour", "ok"), ("To notify", "notify"))
-IMPACT_LEGEND = (("Changed", "source"), ("Impacted", "dependent"), ("Depends on", "dependency"), ("On a path", "path"))
-PATH_LEGEND = (("From", "source"), ("To", "target"), ("On a path", "path"))
-DEPENDENCIES_LEGEND = (("Source", "source"), ("Result", "target"), ("On a path", "path"))
+FAILURE_LEGEND = (("Failed", Role.FAILED), ("Down", Role.DOWN), ("Degraded", Role.DEGRADED), ("Healthy neighbour", Role.HEALTHY), ("To notify", Role.NOTIFY))
+IMPACT_LEGEND = (("Changed", Role.SOURCE), ("Impacted", Role.DEPENDENT), ("Depends on", Role.DEPENDENCY), ("On a path", Role.PATH))
+PATH_LEGEND = (("From", Role.SOURCE), ("To", Role.TARGET), ("On a path", Role.PATH))
+DEPENDENCIES_LEGEND = (("Source", Role.SOURCE), ("Result", Role.TARGET), ("On a path", Role.PATH))
 
 
 @dataclass(frozen=True)
@@ -263,8 +263,7 @@ class SinglePointsOfFailureView(PermissionRequiredMixin, View):
     def post(self, request):
         if not request.user.has_perm(self.run_permission):
             return HttpResponseForbidden()
-        if pending_run() is None:
-            SinglePointsOfFailureJob.enqueue(user=request.user)
+        request_run(request.user)
         return redirect(reverse("plugins:netbox_graph:spof"))
 
     def get(self, request):
@@ -284,6 +283,7 @@ class SinglePointsOfFailureView(PermissionRequiredMixin, View):
             "site": site,
             "sort": sort,
             "job": job,
+            "failed_run": failed_run(job),
             "pending": pending_run(),
             "next_run": next_run(),
             "can_run": request.user.has_perm(self.run_permission),
@@ -321,11 +321,11 @@ class ExplorerView(PermissionRequiredMixin, View):
     def explore(self, request, explorer: Explorer):
         keys = [request.GET.get(name, "") for name in ("source", "destination")]
         selected = viewable_objects(keys, request.user, accept=lambda key: key in explorer.dependencies)
-        mode = "path" if request.GET.get("mode") == "path" else "dependencies"
+        mode = ExplorerMode.PATH if request.GET.get("mode") == ExplorerMode.PATH else ExplorerMode.DEPENDENCIES
         data = request.GET if "source" in request.GET else None
         context = {"mode": mode}
 
-        if mode == "path":
+        if mode is ExplorerMode.PATH:
             form = PathForm(data, selected=selected)
             if form.is_valid():
                 connection = explorer.paths_between(
@@ -333,7 +333,7 @@ class ExplorerView(PermissionRequiredMixin, View):
                     explorer.resolve(form.cleaned_data["destination"]),
                     max_hops=form.cleaned_data["max_depth"] or 10,
                     max_paths=form.cleaned_data["max_paths"] or 10,
-                    shortest_only=form.cleaned_data["paths"] != "all",
+                    shortest_only=form.cleaned_data["paths"] != PathChoice.ALL,
                 )
                 connection = visible_connection(connection, request.user)
                 context.update({

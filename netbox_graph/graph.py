@@ -1,7 +1,7 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 
 import networkx as nx
 from circuits.models import Circuit, CircuitTermination, ProviderNetwork
@@ -17,6 +17,34 @@ from virtualization.models import VirtualMachine
 from vpn.models import L2VPNTermination, TunnelTermination
 
 from .settings import Settings
+
+
+class NameState(StrEnum):
+    """Whether the name and URL of a node are loaded.
+
+    A node gets its state when it is added; after that, only `describe` and `mark_stale` change it, and `copy_names`
+    carries it to a new graph. A node keeps its last name while it is stale, so a reader always finds a name once loaded.
+    """
+
+    KEY_ONLY = "key only"  # added by its key, as the references layer does; no name yet
+    NAMED = "named"
+    STALE = "stale"  # changed since its name was loaded: `describe` loads it again
+    MISSING = "missing"  # the key points to an object that no longer exists
+
+
+class Role(StrEnum):
+    """How the drawing shows an object; the graph script styles each value, and the legends name them."""
+
+    SOURCE = "source"
+    TARGET = "target"
+    PATH = "path"
+    DEPENDENT = "dependent"
+    DEPENDENCY = "dependency"
+    FAILED = "failed"
+    DOWN = "down"
+    DEGRADED = "degraded"
+    HEALTHY = "ok"
+    NOTIFY = "notify"
 
 
 class Layer(str, Enum):
@@ -65,6 +93,7 @@ def add_node(graph: nx.MultiDiGraph, obj: models.Model, **attrs) -> str:
             pk=obj.pk,
             name=str(obj),
             url=obj.get_absolute_url(),
+            name_state=NameState.NAMED,
             verbose_name=str(obj._meta.verbose_name),
             **attrs,
         )
@@ -75,23 +104,37 @@ def add_key_node(graph: nx.MultiDiGraph, key: str) -> str:
     """A node known only by its key; `describe` loads its name and URL when it is shown."""
     if key not in graph:
         label, pk = key.split(":")
-        graph.add_node(key, model=label, pk=int(pk), verbose_name=str(apps.get_model(label)._meta.verbose_name))
+        graph.add_node(key, model=label, pk=int(pk), name_state=NameState.KEY_ONLY, verbose_name=str(apps.get_model(label)._meta.verbose_name))
     return key
 
 
 def describe(graph: nx.MultiDiGraph, keys: Iterable[str]) -> None:
-    """Load the name and URL of the given nodes that lack them, with one query per model."""
-    pending: dict[str, list[int]] = defaultdict(list)
+    """Load the name and URL of the given nodes that have none yet or a stale one, with one query per model."""
+    pending: dict[str, set[int]] = defaultdict(set)
     for key in keys:
-        if "name" not in graph.nodes[key]:
-            pending[graph.nodes[key]["model"]].append(graph.nodes[key]["pk"])
+        if graph.nodes[key]["name_state"] in (NameState.KEY_ONLY, NameState.STALE):
+            pending[graph.nodes[key]["model"]].add(graph.nodes[key]["pk"])
     for label, pks in pending.items():
-        for obj in apps.get_model(label)._default_manager.filter(pk__in=pks):
-            graph.nodes[node_key(obj)].update(name=str(obj), url=_url(obj))
-        # A generic key or a custom field can point to an object that no longer exists.
+        found = {obj.pk: obj for obj in apps.get_model(label)._default_manager.filter(pk__in=pks)}
         for pk in pks:
-            graph.nodes[f"{label}:{pk}"].setdefault("name", f"{label}:{pk} (missing)")
-            graph.nodes[f"{label}:{pk}"].setdefault("url", "")
+            if obj := found.get(pk):
+                graph.nodes[f"{label}:{pk}"].update(name=str(obj), url=_url(obj), name_state=NameState.NAMED)
+            else:
+                # A generic key or a custom field can point to an object that no longer exists.
+                graph.nodes[f"{label}:{pk}"].update(name=f"{label}:{pk} (missing)", url="", name_state=NameState.MISSING)
+
+
+def mark_stale(graph: nx.MultiDiGraph, key: str) -> None:
+    """A changed object: its name is loaded again the next time it is shown."""
+    if graph.nodes[key]["name_state"] in (NameState.NAMED, NameState.MISSING):
+        graph.nodes[key]["name_state"] = NameState.STALE
+
+
+def copy_names(source: nx.MultiDiGraph, target: nx.MultiDiGraph) -> None:
+    """Carry the loaded names to a new graph, for the nodes that it adds by their key only."""
+    for key, data in target.nodes(data=True):
+        if data["name_state"] == NameState.KEY_ONLY and key in source and source.nodes[key]["name_state"] != NameState.KEY_ONLY:
+            data.update(name=source.nodes[key]["name"], url=source.nodes[key]["url"], name_state=source.nodes[key]["name_state"])
 
 
 def _url(obj: models.Model) -> str:
