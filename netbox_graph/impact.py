@@ -13,7 +13,7 @@ from django.db import models
 from virtualization.models.virtualmachines import ComponentModel as VirtualMachineComponent
 from vpn.choices import TunnelTerminationRoleChoices
 
-from .graph import Layer, build_graph, contacts_for, describe, layer_edges, node_key, physical_graph
+from .graph import Layer, Reason, build_graph, contacts_for, describe, layer_edges, node_key, physical_graph, reason_text
 from .references import add_references_layer
 from .relations import is_ignored
 from .simulation import find_roots, get_settings
@@ -268,12 +268,22 @@ class Reach:
         return group_assets(self.items)
 
 
+@dataclass(frozen=True)
+class Contact:
+    asset: Asset
+    because: Reason
+
+    @property
+    def reason(self) -> str:
+        return reason_text(self.because)
+
+
 @dataclass
 class ChangeImpact:
     source: Asset
     dependents: list[ImpactedAsset]
     dependencies: list[ImpactedAsset]
-    contacts: list[tuple[Asset, str]]
+    contacts: list[Contact]
     dependents_truncated: bool = False
     dependencies_truncated: bool = False
     visual: dict = field(default_factory=dict)
@@ -434,8 +444,8 @@ class Explorer:
         dependencies, dependencies_truncated = limits.apply(self._reach(key, Direction.UPSTREAM, limits))
         notified = {key} | {item.asset.key for item in dependents if item.asset.model != "ipam.ipaddress"}
         contacts = sorted(
-            ((self.asset(contact), reason) for contact, reason in contacts_for(self.graph, notified).items()),
-            key=lambda pair: pair[0].name,
+            (Contact(self.asset(contact), reason) for contact, reason in contacts_for(self.graph, notified).items()),
+            key=lambda contact: contact.asset.name,
         )
         roles = {item.asset.key: "dependency" for item in dependencies} | {item.asset.key: "dependent" for item in dependents}
         impact = ChangeImpact(self.asset(key), dependents, dependencies, contacts, dependents_truncated, dependencies_truncated)

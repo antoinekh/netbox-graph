@@ -31,6 +31,6 @@ How it is built: [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in t
 
 ## Permissions
 
-The analyses run on all NetBox data, so the answer is correct. Every page and endpoint then shows only the objects the user may view, with NetBox object permissions (`restrict(user, "view")`). A model without object permissions, such as a port mapping, uses the view permission of its model. A path step that the user may not view is shown as a hidden object, so the path keeps its length. The tabs need the view permission of their model; the plugin pages need `dcim.view_device`.
+The analyses run on all NetBox data, so the answer is correct. Every page and endpoint then shows only the objects the user may view, with NetBox object permissions (`restrict(user, "view")`). A model without object permissions, such as a port mapping, uses the view permission of its model. A path step that the user may not view is shown as a hidden object, so the path keeps its length. The same goes for an object named in the reason of a failure or of a contact to notify: "no power (fed by hidden object)". The tabs need the view permission of their model; the plugin pages need `dcim.view_device`.
 
 The search fields use the NetBox search index (the search bar of NetBox): one query for every type, and the same matches, a name, an IP address, a circuit ID or a custom field value marked for search. An object appears there after NetBox has indexed it, which it does when the change is saved.

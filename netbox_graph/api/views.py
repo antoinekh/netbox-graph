@@ -14,7 +14,7 @@ from ..forms import object_label
 from ..graph import node_key
 from ..impact import ChangeImpact, Connection, Direction, Limits, Reach, max_results_from, resolve_layers, resolve_types
 from ..permissions import viewable, visible_change_impact, visible_connection, visible_reach, visible_report
-from ..simulation import FAILABLE_MODELS, ImpactReport, simulate_failure
+from ..simulation import FAILABLE_MODELS, Impact, ImpactReport, simulate_failure
 
 
 def impact_as_dict(impact: ChangeImpact) -> dict:
@@ -27,7 +27,7 @@ def impact_as_dict(impact: ChangeImpact) -> dict:
         "counts": {title: len(group) for title, group in impact.groups(impact.dependents)},
         "impacted": items(impact.dependents),
         "depends_on": items(impact.dependencies),
-        "contacts": [{**asdict(contact), "reason": reason} for contact, reason in impact.contacts],
+        "contacts": [{**asdict(contact.asset), "reason": contact.reason} for contact in impact.contacts],
         "graph": impact.visual,
     }
 
@@ -53,12 +53,18 @@ def connection_as_dict(connection: Connection) -> dict:
     }
 
 
+def failure_as_dict(impact: Impact) -> dict:
+    data = asdict(impact)
+    del data["because"]
+    return {**data, "reason": impact.reason}
+
+
 def report_as_dict(report: ImpactReport) -> dict:
     return {
-        "failed": [asdict(impact) for impact in report.failed],
+        "failed": [failure_as_dict(impact) for impact in report.failed],
         "counts": {model: len(items) for groups in report.groups().values() for model, items in groups.items()},
         "impacted": {
-            layer.value: {model: [asdict(impact) for impact in items] for model, items in groups.items()}
+            layer.value: {model: [failure_as_dict(impact) for impact in items] for model, items in groups.items()}
             for layer, groups in report.groups().items()
         },
         "graph": report.visual,

@@ -4,6 +4,9 @@ from netbox.jobs import JobRunner, system_job
 
 from .simulation import SinglePointOfFailure, get_settings, single_points_of_failure, spof_from_data, spof_to_data
 
+# The shape of the stored result; the page ignores a result of another shape until the next run replaces it.
+RESULT_FORMAT = 2
+
 
 @system_job(interval=get_settings().spof_interval)
 class SinglePointsOfFailureJob(JobRunner):
@@ -14,7 +17,7 @@ class SinglePointsOfFailureJob(JobRunner):
 
     def run(self, *args, **kwargs) -> None:
         spofs = single_points_of_failure()
-        self.job.data = {"spofs": [spof_to_data(spof) for spof in spofs]}
+        self.job.data = {"format": RESULT_FORMAT, "spofs": [spof_to_data(spof) for spof in spofs]}
         self.logger.info(f"{len(spofs)} single points of failure")
 
 
@@ -22,7 +25,7 @@ def latest_result() -> tuple[Job | None, list[SinglePointOfFailure]]:
     """The last completed run and its single points of failure."""
     job = (
         SinglePointsOfFailureJob.get_jobs()
-        .filter(status=JobStatusChoices.STATUS_COMPLETED, data__has_key="spofs")
+        .filter(status=JobStatusChoices.STATUS_COMPLETED, data__format=RESULT_FORMAT)
         .order_by("-completed")
         .first()
     )

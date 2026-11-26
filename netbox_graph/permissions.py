@@ -5,6 +5,7 @@ from dataclasses import replace
 from django.apps import apps
 from django.db import models
 
+from .graph import Mention, Reason
 from .impact import Asset, ChangeImpact, Connection, ImpactedAsset, PathStep, Reach
 from .relations import Relation
 from .simulation import ImpactReport, SinglePointOfFailure
@@ -32,17 +33,37 @@ def viewable_keys(user, keys: Iterable[str]) -> set[str]:
     return allowed
 
 
-def visible_report(report: ImpactReport, user) -> ImpactReport:
-    """The simulation runs on all data; the user only sees the objects they may view."""
+HIDDEN_NAME = "hidden object"
+
+
+def _mentioned(reasons: Iterable[Reason]) -> set[str]:
+    return {part.key for reason in reasons for part in reason if isinstance(part, Mention)}
+
+
+def _hide_mentions(reason: Reason, allowed: set[str]) -> Reason:
+    """A reason keeps its sentence, but an object the user may not view is named as a hidden object."""
+    return tuple(part if isinstance(part, str) or part.key in allowed else Mention(part.key, HIDDEN_NAME) for part in reason)
+
+
+def _report_keys(report: ImpactReport) -> set[str]:
+    impacts = [*report.failed, *report.impacted]
     # The drawing also holds healthy neighbours, which are neither failed nor impacted.
-    drawn = [node["id"] for node in report.visual.get("nodes", ())]
-    allowed = viewable_keys(user, [*(impact.key for impact in [*report.failed, *report.impacted]), *drawn])
+    drawn = {node["id"] for node in report.visual.get("nodes", ())}
+    return {impact.key for impact in impacts} | drawn | _mentioned(impact.because for impact in impacts)
+
+
+def _hide_report(report: ImpactReport, allowed: set[str]) -> ImpactReport:
     return replace(
         report,
-        failed=[impact for impact in report.failed if impact.key in allowed],
-        impacted=[impact for impact in report.impacted if impact.key in allowed],
+        failed=[replace(impact, because=_hide_mentions(impact.because, allowed)) for impact in report.failed if impact.key in allowed],
+        impacted=[replace(impact, because=_hide_mentions(impact.because, allowed)) for impact in report.impacted if impact.key in allowed],
         visual=_visible_visual(report.visual, allowed),
     )
+
+
+def visible_report(report: ImpactReport, user) -> ImpactReport:
+    """The simulation runs on all data; the user only sees the objects they may view."""
+    return _hide_report(report, viewable_keys(user, _report_keys(report)))
 
 
 def visible_relations(relations: list[Relation], user) -> list[Relation]:
@@ -51,11 +72,12 @@ def visible_relations(relations: list[Relation], user) -> list[Relation]:
 
 
 def visible_spofs(spofs: list[SinglePointOfFailure], user) -> list[SinglePointOfFailure]:
-    allowed = viewable_keys(user, [spof.key for spof in spofs])
-    return [replace(spof, report=visible_report(spof.report, user)) for spof in spofs if spof.key in allowed]
+    # One permission check for every row, instead of one per row.
+    allowed = viewable_keys(user, {spof.key for spof in spofs}.union(*(_report_keys(spof.report) for spof in spofs)))
+    return [replace(spof, report=_hide_report(spof.report, allowed)) for spof in spofs if spof.key in allowed]
 
 
-HIDDEN = Asset(key="", model="", verbose_name="object", name="hidden object", url="", site="")
+HIDDEN = Asset(key="", model="", verbose_name="object", name=HIDDEN_NAME, url="", site="")
 
 
 def _visible_path(path: tuple[PathStep, ...], allowed: set[str]) -> tuple[PathStep, ...]:
@@ -70,12 +92,14 @@ def _visible_items(items: list[ImpactedAsset], allowed: set[str]) -> list[Impact
 def visible_change_impact(impact: ChangeImpact, user) -> ChangeImpact:
     items = [*impact.dependents, *impact.dependencies]
     # The objects on the paths count too: a type filter keeps them in the graph, not in the results.
-    allowed = viewable_keys(user, [impact.source.key, *(key for i in items for key in i.keys), *(c.key for c, _ in impact.contacts)])
+    contacts = impact.contacts
+    keys = {impact.source.key, *(key for i in items for key in i.keys), *(c.asset.key for c in contacts), *_mentioned(c.because for c in contacts)}
+    allowed = viewable_keys(user, keys)
     return replace(
         impact,
         dependents=_visible_items(impact.dependents, allowed),
         dependencies=_visible_items(impact.dependencies, allowed),
-        contacts=[(c, reason) for c, reason in impact.contacts if c.key in allowed],
+        contacts=[replace(c, because=_hide_mentions(c.because, allowed)) for c in contacts if c.asset.key in allowed],
         visual=_visible_visual(impact.visual, allowed),
     )
 

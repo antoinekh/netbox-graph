@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Fix a change that commits late in the change log: the graph cache reads again the keys it has not seen yet, so the change is no longer skipped until the next full build.
+- Fix the reason of a failure and of a contact to notify: an object that the user may not view is named as a hidden object.
 - Shorten the documentation: `DEMO.md` keeps four scenarios, the README table keeps six questions, and the stale performance and next step text is corrected.
 - Fix an HTTP 500 error in the explorer and the API for a port mapping: a model without NetBox object permissions now uses the view permission of its model.
 

@@ -13,12 +13,16 @@ from .graph import (
     INTERFACE_MODELS,
     INTERFACE_OWNER_MODELS,
     Layer,
+    Mention,
+    Reason,
     build_graph,
     contacts_for,
     interface_owner,
     layer_edges,
+    listing,
     node_key,
     physical_graph,
+    reason_text,
 )
 
 PLUGIN_NAME = "netbox_graph"
@@ -97,7 +101,11 @@ class Impact:
     url: str
     site: str
     state: State
-    reason: str
+    because: Reason
+
+    @property
+    def reason(self) -> str:
+        return reason_text(self.because)
 
 
 @dataclass
@@ -167,7 +175,7 @@ def simulate_failure(objects: Iterable[models.Model], graph: nx.MultiDiGraph | N
     graph = graph if graph is not None else build_graph()
     failed_nodes: set[str] = set()
     failed_cables: dict[int, Cable] = {}
-    reasons: dict[str, str] = {}
+    reasons: dict[str, Reason] = {}
     for obj in objects:
         label = obj._meta.label_lower
         if isinstance(obj, Cable):
@@ -180,12 +188,12 @@ def simulate_failure(objects: Iterable[models.Model], graph: nx.MultiDiGraph | N
                 raise ValueError(f"{obj._meta.verbose_name} {obj} has no device")
             for key in devices:
                 failed_nodes.add(key)
-                reasons.setdefault(key, f"in {obj._meta.verbose_name} {obj}")
+                reasons.setdefault(key, (f"in {obj._meta.verbose_name} ", Mention(node_key(obj), str(obj))))
         elif label in PORT_MODELS:
             if obj.cable is None:
                 raise ValueError(f"{obj._meta.verbose_name} {obj.device} {obj} has no cable")
             failed_cables[obj.cable.pk] = obj.cable
-            reasons.setdefault(f"dcim.cable:{obj.cable.pk}", f"cable of {obj.device} {obj}")
+            reasons.setdefault(f"dcim.cable:{obj.cable.pk}", ("cable of ", Mention(node_key(obj), f"{obj.device} {obj}")))
         elif node_key(obj) in graph:
             failed_nodes.add(node_key(obj))
         else:
@@ -202,7 +210,7 @@ class Simulation:
         failed_nodes: set[str],
         failed_cables: dict[int, Cable],
         settings: Settings | None = None,
-        reasons: dict[str, str] | None = None,
+        reasons: dict[str, Reason] | None = None,
     ):
         self.graph = graph
         self.failed_nodes = failed_nodes
@@ -220,26 +228,26 @@ class Simulation:
         report.visual = impacted_subgraph(self.graph, report)
         return report
 
-    def name(self, key: str) -> str:
-        return self.graph.nodes[key]["name"]
+    def mention(self, key: str) -> Mention:
+        return Mention(key, self.graph.nodes[key]["name"])
 
-    def add(self, key: str, state: State, reason: str) -> None:
+    def add(self, key: str, state: State, *because: str | Mention) -> None:
         if key in self.failed_nodes or key in self.impacted:
             return
         data = self.graph.nodes[key]
-        self.impacted[key] = Impact(key, data["model"], data["name"], data["url"], data.get("site", ""), state, reason)
+        self.impacted[key] = Impact(key, data["model"], data["name"], data["url"], data.get("site", ""), state, because)
 
     def is_down(self, key: str) -> bool:
         return key in self.failed_nodes or (key in self.impacted and self.impacted[key].state == State.DOWN)
 
     def failed_impacts(self) -> list[Impact]:
         impacts = [
-            Impact(key, data["model"], data["name"], data["url"], data.get("site", ""), State.FAILED, self.reasons.get(key, "selected"))
+            Impact(key, data["model"], data["name"], data["url"], data.get("site", ""), State.FAILED, self.reasons.get(key, ("selected",)))
             for key in sorted(self.failed_nodes)
             for data in (self.graph.nodes[key],)
         ]
         impacts += [
-            Impact(f"dcim.cable:{cable.pk}", "dcim.cable", f"Cable {cable}", cable.get_absolute_url(), "", State.FAILED, self.reasons.get(f"dcim.cable:{cable.pk}", "selected"))
+            Impact(f"dcim.cable:{cable.pk}", "dcim.cable", f"Cable {cable}", cable.get_absolute_url(), "", State.FAILED, self.reasons.get(f"dcim.cable:{cable.pk}", ("selected",)))
             for cable in self.failed_cables.values()
         ]
         return impacts
@@ -262,8 +270,7 @@ class Simulation:
                     continue
                 if all(supplier in dark or self.edge_is_cut(data) for supplier, data in feeds):
                     dark.add(consumer)
-                    suppliers = ", ".join(sorted({self.name(supplier) for supplier, _ in feeds}))
-                    self.add(consumer, State.DOWN, f"no power (fed by {suppliers})")
+                    self.add(consumer, State.DOWN, "no power (fed by ", *listing(self.mention(supplier) for supplier, _ in feeds), ")")
                     changed = True
         return dark
 
@@ -287,8 +294,7 @@ class Simulation:
                 continue
             for neighbor in physical_graph_neighbors(self.graph, key):
                 if self.is_down(neighbor):
-                    end = self.graph.nodes[neighbor]
-                    self.add(key, State.DEGRADED, f"{end['verbose_name']} {end['name']} at one end is down")
+                    self.add(key, State.DEGRADED, f"{self.graph.nodes[neighbor]['verbose_name']} ", self.mention(neighbor), " at one end is down")
                     break
 
     def virtualization_loss(self) -> None:
@@ -307,21 +313,21 @@ class Simulation:
             if len(down_hosts) == len(cluster_hosts):
                 self.add(cluster, State.DOWN, "every host is down")
             else:
-                self.add(cluster, State.DEGRADED, f"{len(down_hosts)} of {len(cluster_hosts)} hosts down: {', '.join(sorted(self.name(h) for h in down_hosts))}")
+                self.add(cluster, State.DEGRADED, f"{len(down_hosts)} of {len(cluster_hosts)} hosts down: ", *listing(map(self.mention, down_hosts)))
 
         for supplier, vm, _ in layer_edges(self.graph, Layer.VIRTUALIZATION):
             if self.graph.nodes[vm]["model"] != "virtualization.virtualmachine":
                 continue
             if vm in pinned and self.is_down(pinned[vm]):
-                self.add(vm, State.DOWN, f"pinned to host {self.name(pinned[vm])}, which is down")
+                self.add(vm, State.DOWN, "pinned to host ", self.mention(pinned[vm]), ", which is down")
             elif self.graph.nodes[supplier]["model"] == "virtualization.cluster" and self.is_down(supplier):
-                self.add(vm, State.DOWN, f"cluster {self.name(supplier)} is down")
+                self.add(vm, State.DOWN, "cluster ", self.mention(supplier), " is down")
 
     def services_loss(self) -> None:
         # Interfaces go down with their device or VM; VLANs go down when every interface that carries them is down.
         for parent, interface, data in list(layer_edges(self.graph, Layer.SERVICES)):
             if data["relation"] in INTERFACE_MODELS and self.is_down(parent):
-                self.add(interface, State.DOWN, f"{self.name(parent)} is down")
+                self.add(interface, State.DOWN, self.mention(parent), " is down")
 
         carriers: dict[str, list[str]] = defaultdict(list)
         terminations: dict[str, list[tuple[str, dict]]] = defaultdict(list)
@@ -331,7 +337,7 @@ class Simulation:
             elif data["relation"] in ("vpn.tunneltermination", "vpn.l2vpntermination"):
                 terminations[target].append((source, data))
             elif data["relation"] == "ipam.ipaddress" and self.is_down(source):
-                self.add(target, State.DOWN, f"interface {self.endpoint(source)} is down")
+                self.add(target, State.DOWN, "interface ", self.endpoint(source), " is down")
 
         for vlan, interfaces in carriers.items():
             if all(self.is_down(interface) for interface in interfaces):
@@ -343,14 +349,14 @@ class Simulation:
             else:
                 self.l2vpn_loss(target, ends)
 
-    def endpoint(self, key: str) -> str:
+    def endpoint(self, key: str) -> Mention:
         """Interface name with its parent, e.g. `dmi01-akron-rtr01 Tunnel0`, or a VLAN with its site."""
         data = self.graph.nodes[key]
         if data["model"] == "ipam.vlan":
-            return f"{data['name']} at {data['site']}"
+            return Mention(key, f"{data['name']} at {data['site']}")
         if data["model"] not in INTERFACE_MODELS:
-            return data["name"]
-        return f"{self.name(interface_owner(self.graph, key))} {data['name']}"
+            return self.mention(key)
+        return Mention(key, f"{self.graph.nodes[interface_owner(self.graph, key)]['name']} {data['name']}")
 
     def tunnel_loss(self, tunnel: str, ends: list[tuple[str, dict]]) -> None:
         by_role: dict[str, list[str]] = defaultdict(list)
@@ -359,29 +365,29 @@ class Simulation:
         hubs = by_role[TunnelTerminationRoleChoices.ROLE_HUB]
         spokes = by_role[TunnelTerminationRoleChoices.ROLE_SPOKE]
         peers = by_role[TunnelTerminationRoleChoices.ROLE_PEER]
-        down = lambda interfaces: sorted(self.endpoint(i) for i in interfaces if self.is_down(i))
+        down = lambda interfaces: [self.endpoint(i) for i in interfaces if self.is_down(i)]
 
         if hubs and len(down(hubs)) == len(hubs):
-            self.add(tunnel, State.DOWN, f"hub {', '.join(down(hubs))} is down: all {len(spokes)} spokes cut off")
+            self.add(tunnel, State.DOWN, "hub ", *listing(down(hubs)), f" is down: all {len(spokes)} spokes cut off")
         elif peers and down(peers):
-            self.add(tunnel, State.DOWN, f"peer {', '.join(down(peers))} is down")
+            self.add(tunnel, State.DOWN, "peer ", *listing(down(peers)), " is down")
         elif spokes and len(down(spokes)) == len(spokes):
             self.add(tunnel, State.DOWN, "every spoke is down")
         elif spokes and down(spokes):
-            self.add(tunnel, State.DEGRADED, f"{len(down(spokes))} of {len(spokes)} spokes down: {', '.join(down(spokes))}")
+            self.add(tunnel, State.DEGRADED, f"{len(down(spokes))} of {len(spokes)} spokes down: ", *listing(down(spokes)))
 
     def l2vpn_loss(self, l2vpn: str, ends: list[tuple[str, dict]]) -> None:
-        lost = sorted(self.endpoint(source) for source, _ in ends if self.is_down(source))
+        lost = [self.endpoint(source) for source, _ in ends if self.is_down(source)]
         if not lost:
             return
         state = State.DOWN if len(ends) - len(lost) < 2 else State.DEGRADED
-        self.add(l2vpn, state, f"{len(lost)} of {len(ends)} terminations lost: {', '.join(lost)}")
+        self.add(l2vpn, state, f"{len(lost)} of {len(ends)} terminations lost: ", *listing(lost))
 
     def contacts_to_notify(self) -> None:
         """Contacts of every failed or impacted object, and of the sites of failed or impacted devices."""
         concerned = set(self.failed_nodes) | {key for key, impact in self.impacted.items() if impact.model != "ipam.ipaddress"}
         for contact, reason in contacts_for(self.graph, concerned).items():
-            self.add(contact, State.NOTIFY, reason)
+            self.add(contact, State.NOTIFY, *reason)
 
 
 def physical_graph_neighbors(graph: nx.MultiDiGraph, key: str) -> set[str]:
@@ -495,7 +501,8 @@ def _impact_to_data(impact: Impact) -> dict:
 
 
 def _impact_from_data(data: dict) -> Impact:
-    return Impact(**{**data, "state": State(data["state"])})
+    because = tuple(part if isinstance(part, str) else Mention(**part) for part in data["because"])
+    return Impact(**{**data, "state": State(data["state"]), "because": because})
 
 
 def spof_to_data(spof: SinglePointOfFailure) -> dict:

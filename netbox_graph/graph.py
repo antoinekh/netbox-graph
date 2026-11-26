@@ -32,6 +32,30 @@ def node_key(obj: models.Model) -> str:
     return f"{obj._meta.label_lower}:{obj.pk}"
 
 
+@dataclass(frozen=True)
+class Mention:
+    """An object named in a reason; the permission filter hides its name from a user who may not view it."""
+
+    key: str
+    name: str
+
+
+# A reason is text and mentions, such as ("no power (fed by ", Mention("dcim.device:41", "pdu01"), ")").
+Reason = tuple[str | Mention, ...]
+
+
+def reason_text(reason: Reason) -> str:
+    return "".join(part if isinstance(part, str) else part.name for part in reason)
+
+
+def listing(mentions: Iterable[Mention]) -> Reason:
+    """The mentions in name order, separated by commas."""
+    parts: list[str | Mention] = []
+    for mention in sorted(set(mentions), key=lambda mention: mention.name):
+        parts += [", ", mention] if parts else [mention]
+    return tuple(parts)
+
+
 def add_node(graph: nx.MultiDiGraph, obj: models.Model, **attrs) -> str:
     key = node_key(obj)
     if key not in graph:
@@ -322,16 +346,22 @@ def _add_context_layer(graph: nx.MultiDiGraph) -> None:
                  role=str(assignment.role) if assignment.role else "")
 
 
-def contacts_for(graph: nx.MultiDiGraph, keys: set[str]) -> dict[str, str]:
+def contacts_for(graph: nx.MultiDiGraph, keys: set[str]) -> dict[str, Reason]:
     """Contacts of the given objects and of the sites of the given devices, with the reason to notify each one."""
     concerned = set(keys)
-    for site, device, _ in layer_edges(graph, Layer.CONTEXT):
-        if device in keys and graph.nodes[site]["model"] == "dcim.site":
-            concerned.add(site)
+    for key in keys:
+        if key in graph and graph.nodes[key]["model"] == "dcim.device":
+            concerned |= {site for site, _, data in graph.in_edges(key, data=True) if data["layer"] == Layer.CONTEXT.value}
 
-    reasons: dict[str, list[str]] = defaultdict(list)
-    for contact, target, data in layer_edges(graph, Layer.CONTEXT):
-        if data["relation"] == "tenancy.contactassignment" and target in concerned:
-            role = f"{data['role']} contact" if data["role"] else "contact"
-            reasons[contact].append(f"{role} of {graph.nodes[target]['verbose_name']} {graph.nodes[target]['name']}")
-    return {contact: "; ".join(sorted(lines)) for contact, lines in reasons.items()}
+    reasons: dict[str, list[Reason]] = defaultdict(list)
+    for target in concerned:
+        if target not in graph:
+            continue
+        for contact, _, data in graph.in_edges(target, data=True):
+            if data["layer"] == Layer.CONTEXT.value and data["relation"] == "tenancy.contactassignment":
+                role = f"{data['role']} contact" if data["role"] else "contact"
+                reasons[contact].append((f"{role} of {graph.nodes[target]['verbose_name']} ", Mention(target, graph.nodes[target]["name"])))
+    return {
+        contact: tuple(part for index, line in enumerate(sorted(lines, key=reason_text)) for part in ((("; ",) if index else ()) + line))
+        for contact, lines in reasons.items()
+    }

@@ -127,8 +127,8 @@ class Command(BaseCommand):
         self.print_assets("Impacted by the change", impact, impact.dependents, impact.dependents_truncated)
         self.print_assets("Depends on", impact, impact.dependencies, impact.dependencies_truncated)
         self.stdout.write(self.style.MIGRATE_HEADING(f"\nContacts to notify ({len(impact.contacts)})"))
-        for contact, reason in impact.contacts:
-            self.stdout.write(f"  {contact.name}: {reason}")
+        for contact in impact.contacts:
+            self.stdout.write(f"  {contact.asset.name}: {contact.reason}")
 
     def print_connection(self, connection: Connection) -> None:
         if connection.kind == "none":

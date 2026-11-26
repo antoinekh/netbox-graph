@@ -16,8 +16,8 @@
     <h2 class="card-header">Contacts to notify <span class="badge text-bg-primary rounded-pill">{{ impact.contacts|length }}</span></h2>
     <table class="table table-hover mb-0">
       <tbody>
-        {% for contact, reason in impact.contacts %}
-          <tr><td style="width: 24%"><a href="{{ contact.url }}">{{ contact.name }}</a></td><td>{{ reason }}</td></tr>
+        {% for contact in impact.contacts %}
+          <tr><td style="width: 24%"><a href="{{ contact.asset.url }}">{{ contact.asset.name }}</a></td><td>{{ contact.reason }}</td></tr>
         {% empty %}
           <tr><td class="text-muted">None</td></tr>
         {% endfor %}

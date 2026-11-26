@@ -4,7 +4,7 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from core.choices import ObjectChangeActionChoices
-from core.models import ObjectType
+from core.models import ObjectChange, ObjectType
 from dcim.models import Cable, Device, DeviceRole, FrontPort, Interface, PortMapping, PowerFeed, PowerPanel, PowerPort, RearPort, Site
 from django.apps import apps
 from django.conf import settings
@@ -355,6 +355,15 @@ class PowerTest(TestCase):
 
         self.assertEqual(impacted_names(report, "dcim.device"), {"switch"})
 
+    def test_a_failure_reason_hides_the_objects_the_user_may_not_view(self):
+        self.add_permissions("dcim.view_device", "dcim.view_powerpanel")
+        url = reverse("plugins-api:netbox_graph-api:failure")
+
+        response = self.client.get(url, {"objects": [f"dcim.powerpanel:{self.panel_a.pk}", f"dcim.powerpanel:{self.panel_b.pk}"]})
+
+        (switch,) = response.json()["impacted"]["physical"]["dcim.device"]
+        self.assertEqual(switch["reason"], "no power (fed by hidden object, hidden object)")
+
 
 class SinglePointsOfFailureJobTest(TestCase):
     """A switch on a single feed: the panel and the feed are single points of failure."""
@@ -581,6 +590,22 @@ class GraphCacheTest(RedundantTopology, TestCase):
 
         self.assertEqual(self.dependents(self.core1, "dcim.device"), {"access", "leaf", "leaf2"})
         self.assertEqual(GRAPH.builds, builds)
+
+    def test_a_change_that_commits_late_is_applied(self):
+        site = self.core1.site
+        self.dependents(site, "ipam.prefix")
+        late = Prefix.objects.create(prefix="198.51.100.0/24", scope=site)
+        log_change(late, ObjectChangeActionChoices.ACTION_CREATE, self.user)
+        log_change(Prefix.objects.create(prefix="203.0.113.0/24", scope=site), ObjectChangeActionChoices.ACTION_CREATE, self.user)
+        # The first change gets the lower key but commits after the second one is read.
+        change = ObjectChange.objects.filter(changed_object_id=late.pk, changed_object_type=ContentType.objects.get_for_model(Prefix)).get()
+        late_pk = change.pk
+        change.delete()
+
+        self.assertEqual(self.dependents(site, "ipam.prefix"), {"203.0.113.0/24"})
+        change.pk = late_pk
+        change.save(force_insert=True)
+        self.assertEqual(self.dependents(site, "ipam.prefix"), {"198.51.100.0/24", "203.0.113.0/24"})
 
     def test_an_unlogged_change_waits_for_the_next_build(self):
         self.dependents(self.core1.site, "ipam.prefix")
