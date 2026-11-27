@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Write the paths of the development guide relative to the plugin directory, and name the dev secret key and token pepper after the project.
 - Fix a change that commits late in the change log: the graph cache reads again the keys it has not seen yet, so the change is no longer skipped until the next full build.
 - Fix the reason of a failure and of a contact to notify: an object that the user may not view is named as a hidden object.
 - Make change impact and Dependencies mode stop the search as soon as they hold more results than the max results, and load the names of the kept results only.

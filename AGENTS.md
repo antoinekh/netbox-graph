@@ -39,52 +39,50 @@ dev/                local NetBox environment: docker-compose.yml, configuration.
 
 The full procedure is in `dev/README.md`. The short version:
 
-- NetBox source: `/home/antoine/tools/perso/netbox/netbox`, tag `v4.7.5`.
-- NetBox virtualenv: `/home/antoine/tools/perso/netbox/netbox/venv`.
+- The NetBox source, tag `v4.7.5`, is the sibling directory `../netbox`, with its virtualenv in `../netbox/venv`. The demo data is in `../netbox-demo-data`.
 - PostgreSQL on `localhost:5434`, Redis on `localhost:6381`, web UI on `http://localhost:8000` (`admin` / `admin`).
-- The plugin source is `/home/antoine/tools/perso/netbox/netbox-graph`.
+- Each command block below starts in the plugin root.
 
 Install the plugin in editable mode:
 
 ```bash
-VIRTUAL_ENV=/home/antoine/tools/perso/netbox/netbox/venv uv pip install -e /home/antoine/tools/perso/netbox/netbox-graph
+VIRTUAL_ENV=../netbox/venv uv pip install -e .
 ```
 
 The dev NetBox configuration is a symlink to `dev/configuration.py`. Re-point it after a directory move:
 
 ```bash
-ln -sfn /home/antoine/tools/perso/netbox/netbox-graph/dev/configuration.py /home/antoine/tools/perso/netbox/netbox/netbox/netbox/configuration.py
+ln -sfn "$PWD/dev/configuration.py" ../netbox/netbox/netbox/configuration.py
 ```
 
 Start the services and the web server:
 
 ```bash
-cd /home/antoine/tools/perso/netbox/netbox-graph/dev
-docker compose up -d --wait
-cd /home/antoine/tools/perso/netbox/netbox/netbox
+docker compose -f dev/docker-compose.yml up -d --wait
+cd ../netbox/netbox
 ../venv/bin/python manage.py runserver 0.0.0.0:8000
 ```
 
 Start the background worker in a second terminal. It runs the single points of failure job:
 
 ```bash
-cd /home/antoine/tools/perso/netbox/netbox/netbox
+cd ../netbox/netbox
 ../venv/bin/python manage.py rqworker
 ```
 
 After a NetBox upgrade, collect the static files. NetBox reads some of them from disk, for example the rack elevation CSS:
 
 ```bash
-cd /home/antoine/tools/perso/netbox/netbox/netbox
+cd ../netbox/netbox
 ../venv/bin/python manage.py collectstatic --no-input
 ```
 
 ## Tests and checks
 
-Run the tests from the NetBox source directory:
+Run the tests from the NetBox source directory, `../netbox/netbox`:
 
 ```bash
-cd /home/antoine/tools/perso/netbox/netbox/netbox
+cd ../netbox/netbox
 ../venv/bin/python manage.py test netbox_graph --keepdb
 ```
 
@@ -100,7 +98,7 @@ Do not run `ruff format` on the whole repository. The existing code is not forma
 
 The demo data is described in `docs/development.md`. Reload it with the procedure in `dev/README.md`. The seed command is `manage.py seed_netbox_graph_demo`.
 
-Useful commands, from the NetBox source directory:
+Useful commands, from the NetBox source directory, `../netbox/netbox`:
 
 ```bash
 ../venv/bin/python manage.py netbox_graph_inventory

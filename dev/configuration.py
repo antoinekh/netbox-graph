@@ -22,8 +22,8 @@ REDIS = {
     "caching": {"HOST": "localhost", "PORT": 6381, "DATABASE": 1, "SSL": False},
 }
 
-SECRET_KEY = "dev-only-secret-key-for-netbox-blast-radius-0123456789abcdef"
-API_TOKEN_PEPPERS = {1: "dev-only-api-token-pepper-for-netbox-blast-radius-0123456789"}
+SECRET_KEY = "dev-only-secret-key-for-netbox-graph-0123456789abcdef0123456789"
+API_TOKEN_PEPPERS = {1: "dev-only-api-token-pepper-for-netbox-graph-0123456789abcdef"}
 
 # The debug toolbar refuses to load under `manage.py test`, so DEBUG is off for test runs only.
 DEBUG = "test" not in sys.argv
