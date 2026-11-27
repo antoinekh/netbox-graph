@@ -4,6 +4,8 @@ A proof-of-concept NetBox plugin that answers one question from the data already
 
 No plugin table: the plugin reads NetBox and builds a graph in memory with [networkx](https://networkx.org/), once per process, then keeps it up to date from the NetBox change log. The graph holds every relation between two NetBox objects: foreign keys, many-to-many fields, generic (polymorphic) keys, object custom fields, the models of other plugins and [custom objects](https://github.com/netboxlabs/netbox-custom-objects). Curated rules on top of it give a direction to cables, power, virtualization and tunnels.
 
+https://github.com/user-attachments/assets/55548953-602a-4655-b7d0-fe41ebb9d1ad
+
 > [!IMPORTANT]
 > This is a proof of concept for NetBox 4.7, tested on the NetBox demo data plus a small seed of demo objects, with `netbox-custom-objects` 1.0.0. Read [the limits of this PoC](docs/limits.md) before you trust an answer. [DEMO.md](DEMO.md) shows four scenarios with their real output.
 

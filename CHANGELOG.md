@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Add a demo video to the README: change impact, dependencies, paths, failure simulation and single points of failure on the demo data.
 - Write the paths of the development guide relative to the plugin directory, and name the dev secret key and token pepper after the project.
 - Fix a change that commits late in the change log: the graph cache reads again the keys it has not seen yet, so the change is no longer skipped until the next full build.
 - Fix the reason of a failure and of a contact to notify: an object that the user may not view is named as a hidden object.
