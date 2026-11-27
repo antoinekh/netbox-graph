@@ -151,4 +151,4 @@ The graph has six layers. Five are curated by `graph.py`: physical, power, virtu
 
 ## Versioning
 
-`pyproject.toml` holds the version. `netbox_graph/__init__.py` reads it from the installed distribution metadata, with a source-checkout fallback. The changelog is in `CHANGELOG.md`. The repository has no remote.
+`pyproject.toml` holds the version. `netbox_graph/__init__.py` reads it from the installed distribution metadata, with a source-checkout fallback. The changelog is in `CHANGELOG.md`. The repository is on GitHub: <https://github.com/antoinekh/netbox-graph>.
