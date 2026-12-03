@@ -30,6 +30,7 @@ python manage.py test netbox_graph --keepdb
 
 ```text
 netbox_graph/
+  keyed.py          KeyedGraph: a rustworkx graph addressed by NetBox key, its views, Yen's k shortest paths
   graph.py          build_graph(): the five curated layers, node and edge attributes, roots, describe(), contacts to notify
   references.py     add_references_layer(): every other stored link, of every model
   relations.py      discover_relations(), EDGE_CLASSES (impact or context), LINK_MODELS, ignored models

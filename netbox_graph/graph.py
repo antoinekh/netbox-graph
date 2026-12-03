@@ -3,7 +3,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 
-import networkx as nx
 from circuits.models import Circuit, CircuitTermination, ProviderNetwork
 from dcim.models import CablePath, Device, PowerFeed, PowerOutlet, PowerPanel, PowerPort, Site
 from dcim.utils import decompile_path_node
@@ -16,6 +15,7 @@ from tenancy.models import ContactAssignment
 from virtualization.models import VirtualMachine
 from vpn.models import L2VPNTermination, TunnelTermination
 
+from .keyed import Edge, KeyedGraph
 from .settings import Settings
 
 
@@ -84,57 +84,58 @@ def listing(mentions: Iterable[Mention]) -> Reason:
     return tuple(parts)
 
 
-def add_node(graph: nx.MultiDiGraph, obj: models.Model, **attrs) -> str:
+def add_node(graph: KeyedGraph, obj: models.Model, **attrs) -> str:
     key = node_key(obj)
     if key not in graph:
-        graph.add_node(
-            key,
-            model=obj._meta.label_lower,
-            pk=obj.pk,
-            name=str(obj),
-            url=obj.get_absolute_url(),
-            name_state=NameState.NAMED,
-            verbose_name=str(obj._meta.verbose_name),
+        graph.add_node(key, {
+            "model": obj._meta.label_lower,
+            "pk": obj.pk,
+            "name": str(obj),
+            "url": obj.get_absolute_url(),
+            "name_state": NameState.NAMED,
+            "verbose_name": str(obj._meta.verbose_name),
             **attrs,
-        )
+        })
     return key
 
 
-def add_key_node(graph: nx.MultiDiGraph, key: str) -> str:
+def add_key_node(graph: KeyedGraph, key: str) -> str:
     """A node known only by its key; `describe` loads its name and URL when it is shown."""
     if key not in graph:
         label, pk = key.split(":")
-        graph.add_node(key, model=label, pk=int(pk), name_state=NameState.KEY_ONLY, verbose_name=str(apps.get_model(label)._meta.verbose_name))
+        graph.add_node(key, {"model": label, "pk": int(pk), "name_state": NameState.KEY_ONLY, "verbose_name": str(apps.get_model(label)._meta.verbose_name)})
     return key
 
 
-def describe(graph: nx.MultiDiGraph, keys: Iterable[str]) -> None:
+def describe(graph: KeyedGraph, keys: Iterable[str]) -> None:
     """Load the name and URL of the given nodes that have none yet or a stale one, with one query per model."""
     pending: dict[str, set[int]] = defaultdict(set)
     for key in keys:
-        if graph.nodes[key]["name_state"] in (NameState.KEY_ONLY, NameState.STALE):
-            pending[graph.nodes[key]["model"]].add(graph.nodes[key]["pk"])
+        data = graph.node(key)
+        if data["name_state"] in (NameState.KEY_ONLY, NameState.STALE):
+            pending[data["model"]].add(data["pk"])
     for label, pks in pending.items():
         found = {obj.pk: obj for obj in apps.get_model(label)._default_manager.filter(pk__in=pks)}
         for pk in pks:
             if obj := found.get(pk):
-                graph.nodes[f"{label}:{pk}"].update(name=str(obj), url=_url(obj), name_state=NameState.NAMED)
+                graph.node(f"{label}:{pk}").update(name=str(obj), url=_url(obj), name_state=NameState.NAMED)
             else:
                 # A generic key or a custom field can point to an object that no longer exists.
-                graph.nodes[f"{label}:{pk}"].update(name=f"{label}:{pk} (missing)", url="", name_state=NameState.MISSING)
+                graph.node(f"{label}:{pk}").update(name=f"{label}:{pk} (missing)", url="", name_state=NameState.MISSING)
 
 
-def mark_stale(graph: nx.MultiDiGraph, key: str) -> None:
+def mark_stale(graph: KeyedGraph, key: str) -> None:
     """A changed object: its name is loaded again the next time it is shown."""
-    if graph.nodes[key]["name_state"] in (NameState.NAMED, NameState.MISSING):
-        graph.nodes[key]["name_state"] = NameState.STALE
+    data = graph.node(key)
+    if data["name_state"] in (NameState.NAMED, NameState.MISSING):
+        data["name_state"] = NameState.STALE
 
 
-def copy_names(source: nx.MultiDiGraph, target: nx.MultiDiGraph) -> None:
+def copy_names(source: KeyedGraph, target: KeyedGraph) -> None:
     """Carry the loaded names to a new graph, for the nodes that it adds by their key only."""
-    for key, data in target.nodes(data=True):
-        if data["name_state"] == NameState.KEY_ONLY and key in source and source.nodes[key]["name_state"] != NameState.KEY_ONLY:
-            data.update(name=source.nodes[key]["name"], url=source.nodes[key]["url"], name_state=source.nodes[key]["name_state"])
+    for key, data in target.nodes():
+        if data["name_state"] == NameState.KEY_ONLY and key in source and (loaded := source.node(key))["name_state"] != NameState.KEY_ONLY:
+            data.update(name=loaded["name"], url=loaded["url"], name_state=loaded["name_state"])
 
 
 def _url(obj: models.Model) -> str:
@@ -145,13 +146,13 @@ def _url(obj: models.Model) -> str:
         return ""
 
 
-def add_edge(graph: nx.MultiDiGraph, supplier: str, dependent: str, layer: Layer, relation: str, **attrs) -> None:
+def add_edge(graph: KeyedGraph, supplier: str, dependent: str, layer: Layer, relation: str, **attrs) -> None:
     """Edges point from what is needed to what needs it; `relation` is the model label that carries the link."""
-    graph.add_edge(supplier, dependent, layer=layer.value, relation=relation, **attrs)
+    graph.add_edge(supplier, dependent, {"layer": layer.value, "relation": relation, **attrs})
 
 
-def build_graph() -> nx.MultiDiGraph:
-    graph = nx.MultiDiGraph()
+def build_graph() -> KeyedGraph:
+    graph = KeyedGraph()
     _add_devices_and_circuits(graph)
     _add_physical_layer(graph)
     _add_power_layer(graph)
@@ -161,19 +162,22 @@ def build_graph() -> nx.MultiDiGraph:
     return graph
 
 
-def layer_edges(graph: nx.MultiDiGraph, layer: Layer):
-    return ((u, v, data) for u, v, data in graph.edges(data=True) if data["layer"] == layer.value)
+def edges_by_layer(graph: KeyedGraph) -> dict[Layer, list[Edge]]:
+    """The edges of each layer, read in one pass: an analysis reads several layers, and each pass reads every edge."""
+    grouped: dict[str, list[Edge]] = defaultdict(list)
+    for edge in graph.edges():
+        grouped[edge[2]["layer"]].append(edge)
+    return {layer: grouped[layer.value] for layer in Layer}
 
 
-def physical_graph(graph: nx.MultiDiGraph) -> nx.MultiGraph:
-    """Undirected view of the cabling: every device, circuit and provider network, even uncabled ones."""
-    physical = nx.MultiGraph()
-    physical.add_nodes_from(
-        (key, data) for key, data in graph.nodes(data=True)
+def physical_graph(graph: KeyedGraph, cabling: list[Edge]) -> KeyedGraph:
+    """Undirected view of the cabling, from the edges of the physical layer: every device, circuit and provider network, even uncabled ones."""
+    physical = KeyedGraph(directed=False)
+    physical.add_nodes(
+        (key, data) for key, data in graph.nodes()
         if data["model"] in ("dcim.device", "circuits.circuit", "circuits.providernetwork")
     )
-    for u, v, data in layer_edges(graph, Layer.PHYSICAL):
-        physical.add_edge(u, v, **data)
+    physical.add_edges(cabling)
     return physical
 
 
@@ -181,34 +185,34 @@ def physical_graph(graph: nx.MultiDiGraph) -> nx.MultiGraph:
 # Roots: where traffic must be able to reach
 #
 
-def find_roots(physical: nx.MultiGraph, settings: Settings) -> set[str]:
-    roots = {key for key, data in physical.nodes(data=True) if data.get("role") in settings.root_roles}
+def find_roots(physical: KeyedGraph, settings: Settings) -> set[str]:
+    roots = {key for key, data in physical.nodes() if data.get("role") in settings.root_roles}
     if settings.root_provider_networks:
-        roots |= {key for key, data in physical.nodes(data=True) if data["model"] == "circuits.providernetwork"}
-    roots |= {key for key, data in physical.nodes(data=True) if data.get("circuit_type") in settings.root_circuit_types}
+        roots |= {key for key, data in physical.nodes() if data["model"] == "circuits.providernetwork"}
+    roots |= {key for key, data in physical.nodes() if data.get("circuit_type") in settings.root_circuit_types}
 
     # A site that cannot reach any root uses its highest-tier devices as roots, so its devices still have a direction.
     reachable = reachable_from(physical, roots)
     devices_by_site: dict[str, list[str]] = defaultdict(list)
-    for key, data in physical.nodes(data=True):
+    for key, data in physical.nodes():
         if data["model"] == "dcim.device":
             devices_by_site[data["site"]].append(key)
     for devices in devices_by_site.values():
         if reachable.intersection(devices):
             continue
         for role in settings.role_tiers:
-            tier = [key for key in devices if physical.nodes[key]["role"] == role]
+            tier = [key for key in devices if physical.node(key)["role"] == role]
             if tier:
                 roots.update(tier)
                 break
     return roots
 
 
-def reachable_from(physical: nx.MultiGraph, roots: Iterable[str]) -> set[str]:
+def reachable_from(physical: KeyedGraph, roots: Iterable[str]) -> set[str]:
     reachable: set[str] = set()
     for root in roots:
         if root in physical and root not in reachable:
-            reachable |= nx.node_connected_component(physical, root)
+            reachable |= physical.component(root)
     return reachable
 
 
@@ -216,7 +220,7 @@ def reachable_from(physical: nx.MultiGraph, roots: Iterable[str]) -> set[str]:
 # Nodes
 #
 
-def _add_devices_and_circuits(graph: nx.MultiDiGraph) -> None:
+def _add_devices_and_circuits(graph: KeyedGraph) -> None:
     for device in Device.objects.select_related("role", "site"):
         add_node(graph, device, role=device.role.slug, site=device.site.name, site_pk=device.site_id)
 
@@ -289,7 +293,7 @@ def _path_segments(path: CablePath, hops: dict[tuple[int, int], PathHop]):
         previous, cables = step_hops, []
 
 
-def _add_physical_layer(graph: nx.MultiDiGraph) -> None:
+def _add_physical_layer(graph: KeyedGraph) -> None:
     power_type_ids = {ContentType.objects.get_for_model(model).pk for model in (PowerPort, PowerOutlet, PowerFeed)}
     paths = [path for path in CablePath.objects.all() if path.path and decompile_path_node(path.path[0][0])[0] not in power_type_ids]
     hops = _resolve_path_elements(paths)
@@ -310,7 +314,7 @@ def _add_physical_layer(graph: nx.MultiDiGraph) -> None:
 # Power: panel -> feed -> PDU -> device
 #
 
-def _add_power_layer(graph: nx.MultiDiGraph) -> None:
+def _add_power_layer(graph: KeyedGraph) -> None:
     for panel in PowerPanel.objects.select_related("site"):
         add_node(graph, panel, site=panel.site.name, site_pk=panel.site_id)
     for feed in PowerFeed.objects.select_related("power_panel__site"):
@@ -341,7 +345,7 @@ def _add_power_layer(graph: nx.MultiDiGraph) -> None:
 # Virtualization: host device -> cluster -> VM, and host device -> pinned VM
 #
 
-def _add_virtualization_layer(graph: nx.MultiDiGraph) -> None:
+def _add_virtualization_layer(graph: KeyedGraph) -> None:
     for device in Device.objects.filter(cluster__isnull=False).select_related("cluster___site"):
         add_node(graph, device.cluster, site=device.cluster._site.name if device.cluster._site else "")
         add_edge(graph, node_key(device), node_key(device.cluster), Layer.VIRTUALIZATION, "virtualization.cluster")
@@ -369,19 +373,19 @@ INTERFACE_MODELS = ("dcim.interface", "virtualization.vminterface")
 INTERFACE_OWNER_MODELS = ("dcim.device", "virtualization.virtualmachine")
 
 
-def interface_owner(graph: nx.MultiDiGraph, key: str) -> str:
+def interface_owner(graph: KeyedGraph, key: str) -> str:
     """The device or VM of an interface; other layers add more predecessors, so the model tells them apart."""
-    return next(p for p in graph.predecessors(key) if graph.nodes[p]["model"] in INTERFACE_OWNER_MODELS)
+    return next(p for p in graph.predecessors(key) if graph.node(p)["model"] in INTERFACE_OWNER_MODELS)
 
 
-def _add_interface(graph: nx.MultiDiGraph, interface: models.Model) -> str:
+def _add_interface(graph: KeyedGraph, interface: models.Model) -> str:
     key = add_node(graph, interface)
     if not graph.has_edge(_parent_key(interface), key):
         add_edge(graph, _parent_key(interface), key, Layer.SERVICES, interface._meta.label_lower)
     return key
 
 
-def _add_services_layer(graph: nx.MultiDiGraph) -> None:
+def _add_services_layer(graph: KeyedGraph) -> None:
     for termination in TunnelTermination.objects.select_related("tunnel").prefetch_related("termination"):
         interface_key = _add_interface(graph, termination.termination)
         tunnel_key = add_node(graph, termination.tunnel)
@@ -410,7 +414,7 @@ def _add_services_layer(graph: nx.MultiDiGraph) -> None:
 # Context: site -> device and contact -> object; these never propagate a failure
 #
 
-def _add_context_layer(graph: nx.MultiDiGraph) -> None:
+def _add_context_layer(graph: KeyedGraph) -> None:
     for site in Site.objects.filter(devices__isnull=False).distinct():
         site_key = add_node(graph, site)
         for device_pk in site.devices.values_list("pk", flat=True):
@@ -424,21 +428,21 @@ def _add_context_layer(graph: nx.MultiDiGraph) -> None:
                  role=str(assignment.role) if assignment.role else "")
 
 
-def contacts_for(graph: nx.MultiDiGraph, keys: set[str]) -> dict[str, Reason]:
+def contacts_for(graph: KeyedGraph, keys: set[str]) -> dict[str, Reason]:
     """Contacts of the given objects and of the sites of the given devices, with the reason to notify each one."""
     concerned = set(keys)
     for key in keys:
-        if key in graph and graph.nodes[key]["model"] == "dcim.device":
-            concerned |= {site for site, _, data in graph.in_edges(key, data=True) if data["layer"] == Layer.CONTEXT.value}
+        if key in graph and graph.node(key)["model"] == "dcim.device":
+            concerned |= {site for site, _, data in graph.in_edges(key) if data["layer"] == Layer.CONTEXT.value}
 
     reasons: dict[str, list[Reason]] = defaultdict(list)
     for target in concerned:
         if target not in graph:
             continue
-        for contact, _, data in graph.in_edges(target, data=True):
+        for contact, _, data in graph.in_edges(target):
             if data["layer"] == Layer.CONTEXT.value and data["relation"] == "tenancy.contactassignment":
                 role = f"{data['role']} contact" if data["role"] else "contact"
-                reasons[contact].append((f"{role} of {graph.nodes[target]['verbose_name']} ", Mention(target, graph.nodes[target]["name"])))
+                reasons[contact].append((f"{role} of {graph.node(target)['verbose_name']} ", Mention(target, graph.node(target)["name"])))
     return {
         contact: tuple(part for index, line in enumerate(sorted(lines, key=reason_text)) for part in ((("; ",) if index else ()) + line))
         for contact, lines in reasons.items()

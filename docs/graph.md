@@ -1,6 +1,6 @@
 # How the graph is built, kept up to date and queried
 
-![Graph lifecycle: build from the database, derive views, query with networkx, filter by permission](graph-lifecycle.drawio.svg)
+![Graph lifecycle: build from the database, derive views, query with rustworkx, filter by permission](graph-lifecycle.drawio.svg)
 
 ## 1. Build: `graph.build_graph()` and `references.add_references_layer()`
 
@@ -16,9 +16,9 @@ Each process builds the graph once, on first use, then keeps it up to date (see 
 | Context | sites with devices, `ContactAssignment` | sites, contacts | site to device, contact to object | 19 |
 | References | every other stored link, see [the references layer](#the-references-layer-every-other-relation) | every object that holds or receives a link | from the referenced object to the holder | 140 |
 
-The curated layers give 450 nodes and 558 edges on the demo data. With the references layer, the `networkx.MultiDiGraph` has 6,936 nodes and 11,451 edges, built in about 0.8 s with 235 SQL queries.
+The curated layers give 450 nodes and 558 edges on the demo data. With the references layer, the `KeyedGraph` (a rustworkx `PyDiGraph` that allows parallel edges) has 6,936 nodes and 11,451 edges, built in about 0.45 s with 235 SQL queries.
 
-A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 2.5 s, three times the build, because of `__str__()` and `get_absolute_url()`.
+A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. rustworkx names a node by an integer index, so `keyed.py` keeps the map between both; every function of the plugin uses the key. Node and edge data are dicts, shared by the graph and its views. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 2.5 s, three times the build, because of `__str__()` and `get_absolute_url()`.
 
 Each edge has a `layer` and a `relation`; a cable edge also has its `cables`. In a curated layer, `relation` is the NetBox model that holds the link (`cable`, `power outlet`, `tunnel termination`). In the references layer, it is the field name (`scope`, `device_type`, `wan_hub`, `servers`). The UI shows it as the relationship name. `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
 
@@ -46,25 +46,25 @@ Left out:
 
 | View | Type | Content | Used by |
 |------|------|---------|---------|
-| `physical_graph()` | `MultiGraph`, undirected | devices, circuits, provider networks and the cabling | roots, failure simulation, SPOF |
+| `physical_graph()` | undirected, parallel edges allowed | devices, circuits, provider networks and the cabling | roots, failure simulation, SPOF |
 | `find_roots()` | set of node keys | devices of the root roles, provider networks, circuits of the root types, and the highest-tier devices of a site that reaches no root | dependency graph, failure simulation |
-| `dependency_graph()` | `DiGraph`, an edge A to B means "B depends on A" | power, virtualization and services edges as they are; cables oriented away from the roots; hub-to-spoke and peer-to-peer tunnel edges; then every reference, unless a curated edge already links the same two objects | change impact, Dependencies mode, Path mode |
-| `Explorer.linked`, `Explorer.referenced`, `Explorer.everything` | `Graph`, undirected | the curated links; then with the references; then with the context layer too | Dependencies mode "connected in any way" (`referenced`), Path mode when there is no dependency path |
+| `dependency_graph()` | directed, one edge between two objects; an edge A to B means "B depends on A" | power, virtualization and services edges as they are; cables oriented away from the roots; hub-to-spoke and peer-to-peer tunnel edges; then every reference, unless a curated edge already links the same two objects | change impact, Dependencies mode, Path mode |
+| `Explorer.linked`, `Explorer.referenced`, `Explorer.everything` | undirected, one edge between two objects, a curated edge before a reference | the curated links; then with the references; then with the context layer too | Dependencies mode "connected in any way" (`referenced`), Path mode when there is no dependency path |
 
 A cable has no direction, so `dependency_graph()` gives it one. For each root, a breadth-first search measures the distance of every object without crossing another root. On each cable, the end that is farther from a root depends on the end that is nearer. A branch router therefore depends on both of its upstream circuits, and nothing depends "back" through the MPLS cloud. Cabling that reaches no root gets both directions.
 
 ![The dependency layers on the Scranton chain of the demo data](dependency-layers.drawio.svg)
 
-## 3. Query with networkx
+## 3. Query with rustworkx
 
 | Question | Algorithm | Where |
 |----------|-----------|-------|
-| Change impact (what a change on A impacts) | A breadth-first search, one hop at a time, on an `nx.subgraph_view()` of the chosen layers, that keeps the first path to each object. Each hop keeps the target types and hides the parts of a result. The search stops at max depth, or as soon as it holds more results than max results, so only the closest objects and their paths get a name. | `Explorer.change_impact()` |
-| Depends on (what A needs) | The same search on `dependency_graph.reverse(copy=False)`, a reversed view with no copy | `Explorer.change_impact()` |
+| Change impact (what a change on A impacts) | A breadth-first search, one hop at a time, on the dependency graph, through the edges of the chosen layers only, that keeps the first path to each object. Each hop keeps the target types and hides the parts of a result. The search stops at max depth, or as soon as it holds more results than max results, so only the closest objects and their paths get a name. | `Explorer.change_impact()` |
+| Depends on (what A needs) | The same search against the direction of the edges, with no copy | `Explorer.change_impact()` |
 | Dependencies mode | The same search, downstream, upstream or on `Explorer.referenced` (any direction) | `Explorer.dependencies_of()` |
-| Path mode | `nx.shortest_simple_paths()` (Yen's algorithm, shortest first) on the dependency graph in both directions, then on `linked`, then on `referenced`, then on `everything`; stop at max depth and max paths. A shared tag or device type links two objects in 2 hops, so the curated links come first. | `Explorer.paths_between()` |
-| Failure simulation | `Topology` reads once per graph what the rules need: the cabling, the roots and what reaches them, the power inputs, the cluster hosts, the interfaces, VLANs and terminations. A simulation then starts from the failed objects. Power: a node goes dark when all its inputs are dark or cut, checked only for the consumers of a dark node or a cut cable. Reachability: `nx.node_connected_component()` of the roots on an `nx.restricted_view()` without the failed nodes and cables, with no copy. Then the virtualization, services and contact rules, for the neighbours of what is down. | `Simulation.run()` |
-| Single points of failure | `nx.articulation_points()` and `nx.bridges()` on the simple physical graph, plus every power object; one failure simulation per candidate, on one `Topology` | `single_points_of_failure()` |
+| Path mode | `keyed.shortest_simple_paths()`, Yen's algorithm in Python, shortest first, because rustworkx 0.18 has no such function, on the dependency graph in both directions, then on `linked`, then on `referenced`, then on `everything`; stop at max depth and max paths. A shared tag or device type links two objects in 2 hops, so the curated links come first. | `Explorer.paths_between()` |
+| Failure simulation | `Topology` reads once per graph what the rules need: the cabling, the roots and what reaches them, the power inputs, the cluster hosts, the interfaces, VLANs and terminations. A simulation then starts from the failed objects. Power: a node goes dark when all its inputs are dark or cut, checked only for the consumers of a dark node or a cut cable. Reachability: a breadth-first search from the neighbours of the failed nodes and cut cables, which skips them and stops at the first root it meets. Then the virtualization, services and contact rules, for the neighbours of what is down. | `Simulation.run()` |
+| Single points of failure | rustworkx `articulation_points()` and `bridges()` on the simple physical graph, plus every power object; one failure simulation per candidate, on one `Topology` | `single_points_of_failure()` |
 
 Every answer then goes through `permissions.py` before it reaches the HTML page, the JSON response or the command output.
 

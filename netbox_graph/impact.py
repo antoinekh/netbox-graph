@@ -1,11 +1,11 @@
 import heapq
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from functools import cache, cached_property
-from itertools import islice, pairwise
+from itertools import chain, islice, pairwise
 
-import networkx as nx
 from dcim.models import Module, PortMapping, PortTemplateMapping
 from dcim.models.device_component_templates import ComponentTemplateModel
 from dcim.models.device_components import ComponentModel as DeviceComponent
@@ -23,13 +23,14 @@ from .graph import (
     contacts_for,
     copy_names,
     describe,
+    edges_by_layer,
     find_roots,
-    layer_edges,
     mark_stale,
     node_key,
     physical_graph,
     reason_text,
 )
+from .keyed import Edge, KeyedGraph, shortest_simple_paths, without_cycle_collection
 from .references import Reference, add_references, add_references_layer
 from .relations import is_ignored
 from .settings import get_settings
@@ -135,67 +136,74 @@ def group_title(model: str) -> str:
 # Dependency graph: an edge A -> B means "B depends on A", so a change on A impacts B
 #
 
-def dependency_graph(graph: nx.MultiDiGraph) -> nx.DiGraph:
-    dependencies = nx.DiGraph()
-    dependencies.add_nodes_from((key, data) for key, data in graph.nodes(data=True) if data["model"] in EXPLORABLE_MODELS or data["model"] == "vpn.tunnel")
-    _orient_cabling(graph, dependencies)
+@without_cycle_collection
+def dependency_graph(graph: KeyedGraph) -> KeyedGraph:
+    edges = edges_by_layer(graph)
+    # The first edge from a supplier to a dependent wins.
+    depends: dict[tuple[str, str], dict] = {}
+    _orient_cabling(graph, edges[Layer.PHYSICAL], depends)
     for layer in (Layer.POWER, Layer.VIRTUALIZATION, Layer.SERVICES):
-        for supplier, dependent, data in layer_edges(graph, layer):
-            _depend(dependencies, graph, supplier, dependent, data)
-    _link_tunnel_ends(graph, dependencies)
-    _add_references(graph, dependencies)
+        for supplier, dependent, data in edges[layer]:
+            depends.setdefault((supplier, dependent), data)
+    _link_tunnel_ends(graph, edges[Layer.SERVICES], depends)
+    _add_references(edges[Layer.REFERENCES], depends)
+
+    keys = {key for key, data in graph.nodes() if data["model"] in EXPLORABLE_MODELS or data["model"] == "vpn.tunnel"}
+    keys.update(chain.from_iterable(depends))
+    dependencies = graph.empty_copy(directed=True, keys=keys)
+    dependencies.add_edges((supplier, dependent, data) for (supplier, dependent), data in depends.items())
     return dependencies
 
 
-def _add_references(graph: nx.MultiDiGraph, dependencies: nx.DiGraph) -> None:
+def _add_references(references: list[Edge], depends: dict[tuple[str, str], dict]) -> None:
     """A reference says "the holder depends on what it references", unless a curated layer already links both objects."""
-    curated = {frozenset(pair) for pair in dependencies.edges}
-    for target, holder, data in layer_edges(graph, Layer.REFERENCES):
-        if frozenset((target, holder)) not in curated:
-            _depend(dependencies, graph, target, holder, data)
+    curated = set(depends)
+    for target, holder, data in references:
+        if (target, holder) not in curated and (holder, target) not in curated:
+            depends.setdefault((target, holder), data)
 
 
-def _depend(dependencies: nx.DiGraph, graph: nx.MultiDiGraph, supplier: str, dependent: str, data: dict) -> None:
+def _depend(dependencies: KeyedGraph, graph: KeyedGraph, supplier: str, dependent: str, data: dict) -> None:
     for key in (supplier, dependent):
         if key not in dependencies:
-            dependencies.add_node(key, **graph.nodes[key])
+            dependencies.add_node(key, graph.node(key))
     if not dependencies.has_edge(supplier, dependent):
-        dependencies.add_edge(supplier, dependent, layer=data["layer"], relation=data["relation"], label=data.get("label", ""))
+        dependencies.add_edge(supplier, dependent, data)
 
 
-def _orient_cabling(graph: nx.MultiDiGraph, dependencies: nx.DiGraph) -> None:
+def _orient_cabling(graph: KeyedGraph, cabling: list[Edge], depends: dict[tuple[str, str], dict]) -> None:
     """A cable has no direction: the end that is farther from a root depends on the end that is nearer.
 
     Distances are measured from each root separately and never cross another root, so a branch router
     depends on both of its upstream circuits, and nothing depends "back" through the MPLS cloud.
     """
-    physical = physical_graph(graph)
+    physical = physical_graph(graph, cabling)
     roots = find_roots(physical, get_settings())
     oriented: set[str] = set()
     for root in roots:
-        distance = nx.single_source_shortest_path_length(nx.restricted_view(physical, roots - {root}, []), root)
-        for u, v, data in physical.edges(data=True):
+        distance = physical.distances(root, avoid=roots)
+        for u, v, data in physical.edges_at(distance):
             for near, far in ((u, v), (v, u)):
                 if near in distance and far in distance and distance[far] == distance[near] + 1:
-                    _depend(dependencies, graph, near, far, data)
+                    depends.setdefault((near, far), data)
         oriented |= distance.keys()
 
     # Cabling that reaches no root at all has no "upstream": both ends depend on each other.
-    for u, v, data in physical.edges(data=True):
+    for u, v, data in cabling:
         if u not in oriented and v not in oriented:
-            _depend(dependencies, graph, u, v, data)
-            _depend(dependencies, graph, v, u, data)
+            depends.setdefault((u, v), data)
+            depends.setdefault((v, u), data)
 
 
-def _link_tunnel_ends(graph: nx.MultiDiGraph, dependencies: nx.DiGraph) -> None:
+def _link_tunnel_ends(graph: KeyedGraph, services: list[Edge], depends: dict[tuple[str, str], dict]) -> None:
     """A change on a hub reaches every spoke; a change on a peer reaches the other peer; a spoke reaches nobody."""
     ends: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for interface, tunnel, data in layer_edges(graph, Layer.SERVICES):
+    for interface, tunnel, data in services:
         if data["relation"] == "vpn.tunneltermination":
             ends[tunnel].append((interface, data["role"]))
 
     for tunnel, terminations in ends.items():
-        label = f"tunnel {graph.nodes[tunnel]['name']}"
+        label = f"tunnel {graph.node(tunnel)['name']}"
         for source, source_role in terminations:
             for target, target_role in terminations:
                 if source == target:
@@ -203,7 +211,7 @@ def _link_tunnel_ends(graph: nx.MultiDiGraph, dependencies: nx.DiGraph) -> None:
                 hub_to_spoke = source_role == TunnelTerminationRoleChoices.ROLE_HUB and target_role == TunnelTerminationRoleChoices.ROLE_SPOKE
                 peer_to_peer = source_role == target_role == TunnelTerminationRoleChoices.ROLE_PEER
                 if hub_to_spoke or peer_to_peer:
-                    _depend(dependencies, graph, source, target, {"layer": Layer.SERVICES.value, "relation": "vpn.tunnel", "label": label})
+                    depends.setdefault((source, target), {"layer": Layer.SERVICES.value, "relation": "vpn.tunnel", "label": label})
 
 
 #
@@ -358,7 +366,8 @@ class Explorer:
     derived from the graph even when it fails halfway.
     """
 
-    def __init__(self, graph: nx.MultiDiGraph | None = None):
+    @without_cycle_collection
+    def __init__(self, graph: KeyedGraph | None = None):
         if graph is None:
             graph = build_graph()
             add_references_layer(graph, get_settings().reference_excluded_models)
@@ -366,29 +375,23 @@ class Explorer:
         self.dependencies = dependency_graph(self.graph)
 
     @cached_property
-    def linked(self) -> nx.Graph:
+    def linked(self) -> KeyedGraph:
         """The curated links without direction: what Infrahub calls exposure."""
         return self._undirected({Layer.PHYSICAL, Layer.POWER, Layer.VIRTUALIZATION, Layer.SERVICES})
 
     @cached_property
-    def referenced(self) -> nx.Graph:
+    def referenced(self) -> KeyedGraph:
         """The curated links and the references: a shared tag or device type links many objects, so it comes after."""
         return self._undirected(set(SEARCH_LAYERS))
 
     @cached_property
-    def everything(self) -> nx.Graph:
+    def everything(self) -> KeyedGraph:
         """Every link, context included: a shared site or contact links almost everything, so it comes last."""
         return self._undirected(set(Layer))
 
-    def _undirected(self, layers: set[Layer]) -> nx.Graph:
-        values = {layer.value for layer in layers}
-        linked = nx.Graph()
-        linked.add_nodes_from(self.graph.nodes(data=True))
-        for u, v, data in self.graph.edges(data=True):
-            # The references come last in the graph, so a curated edge between the same objects keeps its label.
-            if data["layer"] in values and not linked.has_edge(u, v):
-                linked.add_edge(u, v, layer=data["layer"], relation=data["relation"], label=data.get("label", ""))
-        return linked
+    def _undirected(self, layers: set[Layer]) -> KeyedGraph:
+        # A curated edge between the same objects keeps its label.
+        return self.graph.undirected({layer.value for layer in layers}, weakest=Layer.REFERENCES.value)
 
     @cached_property
     def topology(self) -> Topology:
@@ -398,8 +401,9 @@ class Explorer:
     @cached_property
     def types(self) -> list[str]:
         """The types of every object in the dependency graph, for a type filter."""
-        return sorted({data["model"] for _, data in self.dependencies.nodes(data=True)}, key=model_order)
+        return sorted({data["model"] for _, data in self.dependencies.nodes()}, key=model_order)
 
+    @without_cycle_collection
     def apply(self, edit: GraphEdit) -> None:
         """Change the graph after logged changes: the references of each changed object, then the curated layers if asked."""
         try:
@@ -407,21 +411,23 @@ class Explorer:
             touched = {key for key in edit.changed | edit.deleted if key in graph}
             for key in touched:
                 mark_stale(graph, key)
-            graph.remove_nodes_from(edit.deleted)
-            graph.remove_edges_from([
-                (target, key, edge_key)
+            for key in edit.deleted:
+                if key in graph:
+                    graph.remove_node(key)
+            graph.remove_edges([
+                edge
                 for key in edit.changed if key in graph
-                for target, _, edge_key, data in graph.in_edges(key, keys=True, data=True)
+                for edge, _, data in graph.indexed_in_edges(key)
                 if data["layer"] == Layer.REFERENCES.value
             ])
             if edit.link_sources:
                 links = [
-                    (target, holder, edge_key)
-                    for target, holder, edge_key, data in graph.edges(keys=True, data=True)
+                    (edge, holder)
+                    for edge, _, holder, data in graph.indexed_edges()
                     if data["layer"] == Layer.REFERENCES.value and data.get("source") in edit.link_sources
                 ]
-                touched |= {holder for _, holder, _ in links}
-                graph.remove_edges_from(links)
+                touched |= {holder for _, holder in links}
+                graph.remove_edges(edge for edge, _ in links)
             # A link of a changed object can also come from its link model, which is read again as a whole.
             touched |= add_references(graph, dict.fromkeys(edit.references))
             if edit.curated:
@@ -434,11 +440,11 @@ class Explorer:
     def _rebuild_curated(self) -> None:
         """Build the curated layers again and keep the references layer, with the names already loaded."""
         graph = build_graph()
-        for target, holder, data in self.graph.edges(data=True):
+        for target, holder, data in self.graph.edges():
             if data["layer"] == Layer.REFERENCES.value:
                 add_key_node(graph, target)
                 add_key_node(graph, holder)
-                graph.add_edge(target, holder, **data)
+                graph.add_edge(target, holder, data)
         copy_names(self.graph, graph)
         self.graph = graph
         self.dependencies = dependency_graph(graph)
@@ -449,7 +455,7 @@ class Explorer:
 
         def curated(a: str, b: str) -> bool:
             return any(
-                dependencies.has_edge(u, v) and dependencies.edges[u, v]["layer"] != Layer.REFERENCES.value
+                dependencies.has_edge(u, v) and dependencies.edge(u, v)["layer"] != Layer.REFERENCES.value
                 for u, v in ((a, b), (b, a))
             )
 
@@ -459,11 +465,10 @@ class Explorer:
                     dependencies.remove_node(holder)
                 continue
             if holder in dependencies:
-                dependencies.remove_edges_from([
-                    (target, holder) for target, _, data in dependencies.in_edges(holder, data=True)
-                    if data["layer"] == Layer.REFERENCES.value
-                ])
-            for target, _, data in self.graph.in_edges(holder, data=True):
+                for target, _, data in dependencies.in_edges(holder):
+                    if data["layer"] == Layer.REFERENCES.value:
+                        dependencies.remove_edge(target, holder)
+            for target, _, data in self.graph.in_edges(holder):
                 if data["layer"] == Layer.REFERENCES.value and not curated(target, holder):
                     _depend(dependencies, self.graph, target, holder, data)
 
@@ -474,12 +479,12 @@ class Explorer:
 
     def asset(self, key: str) -> Asset:
         describe(self.graph, [key])
-        data = self.graph.nodes[key]
+        data = self.graph.node(key)
         name = data["name"]
         # Components read better with their device: `dmi01-akron-rtr01 Tunnel0`.
         if parent := self.parent(key):
             describe(self.graph, [parent])
-            name = f"{self.graph.nodes[parent]['name']} {name}"
+            name = f"{self.graph.node(parent)['name']} {name}"
         return Asset(key, data["model"], str(data["verbose_name"]), name, data["url"], data.get("site", ""))
 
     def resolve(self, key: str) -> models.Model:
@@ -492,39 +497,37 @@ class Explorer:
 
     def parent(self, key: str) -> str | None:
         """The object that a component, a module, a port mapping or a component template is part of."""
-        if owners := part_owners(self.graph.nodes[key]["model"]):
-            return next((p for p in self.graph.predecessors(key) if self.graph.nodes[p]["model"] in owners), None)
+        if owners := part_owners(self.graph.node(key)["model"]):
+            return next((p for p in self.graph.predecessors(key) if self.graph.node(p)["model"] in owners), None)
         return None
 
     def own_components(self, key: str) -> set[str]:
         """The parts of the source (interfaces, ports, templates) are the source: they stay in the paths, not in the results."""
         return {child for child in self.graph.successors(key) if self.parent(child) == key}
 
-    def _edge(self, graph: nx.Graph, previous: str, current: str) -> dict:
+    def _edge(self, graph: KeyedGraph, previous: str, current: str) -> dict:
         """The edge between two steps of a path, whichever way it points."""
-        return graph.get_edge_data(previous, current) or graph.get_edge_data(current, previous)
+        return graph.edge(previous, current) or graph.edge(current, previous)
 
-    def _steps(self, path: list[str], graph: nx.Graph) -> tuple[PathStep, ...]:
+    def _steps(self, path: list[str], graph: KeyedGraph) -> tuple[PathStep, ...]:
         return tuple(
             PathStep(self.asset(current), edge["layer"], edge.get("label", ""), relation_name(edge["relation"]))
             for previous, current in pairwise(path)
             for edge in (self._edge(graph, previous, current),)
         )
 
-    def _search_graph(self, direction: Direction, layers: frozenset[str]) -> nx.Graph:
-        base = self.referenced if direction == Direction.ANY else self.dependencies
-        graph = nx.subgraph_view(base, filter_edge=lambda u, v: base.edges[u, v]["layer"] in layers) if layers else base
-        return graph.reverse(copy=False) if direction == Direction.UPSTREAM else graph
+    def _search_graph(self, direction: Direction) -> KeyedGraph:
+        return self.referenced if direction == Direction.ANY else self.dependencies
 
-    def _listed(self, target: str, graph: nx.Graph, seen: set[str], skipped: set[str], limits: Limits) -> bool:
+    def _listed(self, target: str, neighbors: Callable[[str], list[str]], seen: set[str], skipped: set[str], limits: Limits) -> bool:
         """A result of the search: a part is listed only when its owner is not, unless its type was asked for."""
         if target in skipped:
             return False
         if limits.target_models:
-            return self.graph.nodes[target]["model"] in limits.target_models
+            return self.graph.node(target)["model"] in limits.target_models
         owner = self.parent(target)
         # The owner of a part is found before it, or one hop after it, next to it.
-        return owner is None or owner in skipped or not (owner in seen or owner in graph.adj[target])
+        return owner is None or owner in skipped or not (owner in seen or owner in neighbors(target))
 
     def _reach(self, key: str, direction: Direction, limits: Limits) -> tuple[list[ImpactedAsset], bool]:
         """The closest results first, and whether some were cut.
@@ -532,25 +535,30 @@ class Explorer:
         A breadth-first search, one hop at a time, that stops as soon as it holds more results than the max: on a large
         network a shared object reaches most of the graph, and only the closest results are kept anyway.
         """
-        graph = self._search_graph(direction, limits.layers)
+        graph = self._search_graph(direction)
+
+        def neighbors(node: str) -> list[str]:
+            return graph.neighbors(node, reverse=direction == Direction.UPSTREAM, layers=limits.layers)
+
         skipped = {key} | self.own_components(key)
         previous: dict[str, str] = {}
         seen, layer, found, depth = {key}, [key], [], 0
         cap = None if limits.max_results is None else limits.max_results + 1
 
         def order(target: str) -> tuple[tuple[int, int, str], int]:
-            return model_order(self.graph.nodes[target]["model"]), self.graph.nodes[target]["pk"]
+            data = self.graph.node(target)
+            return model_order(data["model"]), data["pk"]
 
         while layer and (limits.max_depth is None or depth < limits.max_depth) and (cap is None or len(found) < cap):
             depth += 1
             next_layer = []
             for node in layer:
-                for neighbor in graph.adj[node]:
+                for neighbor in neighbors(node):
                     if neighbor not in seen:
                         seen.add(neighbor)
                         previous[neighbor] = node
                         next_layer.append(neighbor)
-            listed = [target for target in next_layer if self._listed(target, graph, seen, skipped, limits)]
+            listed = [target for target in next_layer if self._listed(target, neighbors, seen, skipped, limits)]
             # The last hop can hold far more results than the max: only the first ones, in a stable order, need a name.
             room = None if cap is None else cap - len(found)
             found += sorted(listed, key=order) if room is None or len(listed) <= room else heapq.nsmallest(room, listed, key=order)
@@ -615,11 +623,11 @@ class Explorer:
                 return Connection(kind, self.asset(source), self.asset(target), tuple(self._steps(path, graph) for path in paths), tuple(map(tuple, paths)), visual)
         return Connection(LinkKind.NONE, None, None, (), (), {})
 
-    def _simple_paths(self, graph: nx.Graph, source: str, target: str, max_hops: int, max_paths: int, shortest_only: bool) -> list[list[str]]:
-        if source not in graph or target not in graph or not nx.has_path(graph, source, target):
+    def _simple_paths(self, graph: KeyedGraph, source: str, target: str, max_hops: int, max_paths: int, shortest_only: bool) -> list[list[str]]:
+        if source not in graph or target not in graph:
             return []
         paths: list[list[str]] = []
-        for path in islice(nx.shortest_simple_paths(graph, source, target), max_paths):
+        for path in islice(shortest_simple_paths(graph, source, target), max_paths):
             too_long = len(path) - 1 > max_hops
             longer_than_shortest = shortest_only and paths and len(path) > len(paths[0])
             if too_long or longer_than_shortest:
@@ -636,7 +644,7 @@ class Explorer:
         own = self.own_components(source)
         on_path = {key for path in paths for key in path} - own
         # IP addresses would crowd the drawing, so only a searched-for address or the source is drawn.
-        keys = {key for key in on_path | set(roles) if self.graph.nodes[key]["model"] != "ipam.ipaddress" or roles.get(key) == Role.TARGET}
+        keys = {key for key in on_path | set(roles) if self.graph.node(key)["model"] != "ipam.ipaddress" or roles.get(key) == Role.TARGET}
         keys.add(source)
         describe(self.graph, keys)
         # The source wins over a result role, and a result role over "on a path".
@@ -650,7 +658,7 @@ class Explorer:
                     continue
                 if self.dependencies.has_edge(previous, current) or self.dependencies.has_edge(current, previous):
                     forward = self.dependencies.has_edge(previous, current)
-                    data = self.dependencies.get_edge_data(previous, current) if forward else self.dependencies.get_edge_data(current, previous)
+                    data = self.dependencies.edge(previous, current) if forward else self.dependencies.edge(current, previous)
                     u, v = (u, v) if forward else (v, u)
                 else:
                     graph = next(graph for graph in (self.linked, self.referenced, self.everything) if graph.has_edge(previous, current))
@@ -661,10 +669,10 @@ class Explorer:
                 {
                     "id": key,
                     "label": self.asset(key).name,
-                    "type": self.graph.nodes[key]["verbose_name"],
-                    "model": self.graph.nodes[key]["model"],
+                    "type": self.graph.node(key)["verbose_name"],
+                    "model": self.graph.node(key)["model"],
                     "state": states[key].value,
-                    "url": self.graph.nodes[key]["url"],
+                    "url": self.graph.node(key)["url"],
                 }
                 for key in sorted(keys)
             ],

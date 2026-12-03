@@ -2,12 +2,12 @@
 
 NetBox Graph is a proof-of-concept NetBox plugin. It answers one question from the data already in NetBox: if I change this asset, which other assets are impacted? It also answers what an object depends on, how two objects are linked, what loses service when an object fails, and where the single points of failure are.
 
-The plugin has no database model and no migration. It reads NetBox, builds a graph in memory with networkx, and keeps it up to date from the NetBox change log.
+The plugin has no database model and no migration. It reads NetBox, builds a graph in memory with rustworkx, and keeps it up to date from the NetBox change log.
 
 ## Stack and compatibility
 
 - NetBox 4.7.x and Python 3.12 or later.
-- networkx for the graph. setuptools for the package. ruff for lint, line length 140.
+- rustworkx for the graph, behind `keyed.py`, which names each node by its NetBox key. setuptools for the package. ruff for lint, line length 140.
 - `netbox-custom-objects` 1.0.0 is optional. Three tests are skipped without it.
 - Only NetBox 4.7 and `netbox-custom-objects` 1.0.0 are tested. The plugin uses some NetBox internals, listed under Traps.
 
@@ -16,6 +16,7 @@ The plugin has no database model and no migration. It reads NetBox, builds a gra
 ```text
 netbox_graph/
   __init__.py       PluginConfig, default settings, version
+  keyed.py          KeyedGraph: a rustworkx graph addressed by NetBox key, views, Yen's k shortest paths
   graph.py          build_graph(): curated layers, node and edge attributes, roots, describe(), contacts
   references.py     every other stored link between two objects, of any model
   relations.py      direct relations of one object, EDGE_CLASSES, LINK_MODELS, ignored models

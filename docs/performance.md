@@ -1,21 +1,21 @@
 # Performance
 
-Measured on the demo data (74 devices, 184 VMs, 6,936 graph nodes), NetBox 4.7.5 from source, Python 3.13, `DEBUG` on, warm process, median of 5 runs:
+Measured on the demo data (74 devices, 184 VMs, 6,936 graph nodes), NetBox 4.7.5 from source, Python 3.13, rustworkx 0.18.1, `DEBUG` on, warm process, median of 5 runs in each of 3 processes:
 
 | Step | Time | SQL queries |
 |------|------|-------------|
-| `build_graph()`, the five curated layers (450 nodes) | 255 ms | 97 |
-| `add_references_layer()` (6,936 nodes, 11,451 edges) | 420 ms | 140 |
-| `dependency_graph()` and roots | 100 ms | 0 |
-| `Explorer()`: all of the above, once per process | 770 ms | 235 |
+| `build_graph()`, the five curated layers (450 nodes) | 200 ms | 97 |
+| `add_references_layer()` (6,936 nodes, 11,451 edges) | 235 ms | 140 |
+| `dependency_graph()` and roots | 17 ms | 0 |
+| `Explorer()`: all of the above, once per process | 445 ms | 235 |
 | A page that reuses the graph: change log check | 1 ms | 1 |
-| Change impact of the hub router, a site or a tag (default 200 results) | 10 to 22 ms | 1, plus one per shown type the first time |
-| Path mode between two routers | 1 ms | 1 |
-| `Topology` of the failure simulation, once per graph | 55 ms | 0 |
+| Change impact of the hub router, a site or a tag (default 200 results) | 9 to 11 ms | 1, plus one per shown type the first time |
+| Path mode between two routers, up to 10 paths | 0.3 to 2.3 ms | 1 |
+| `Topology` of the failure simulation, once per graph | 6 ms | 0 |
 | What if: failure of the hub router | 1 ms | 0 to 2 |
 | Search field of the explorer or What if (NetBox search index) | 15 to 21 ms | 5 to 9 |
-| A logged change applied to the graph: one object, or the curated layers again | 40 ms, or 0.5 to 1 s | a few, or 97 |
-| Single points of failure (background job, one simulation per candidate) | 0.11 s | 3 |
+| A logged change applied to the graph: one object, or the curated layers again | 12 ms, or 0.26 s | a few, or 97 |
+| Single points of failure (background job, one simulation per candidate) | 24 ms | 3 |
 
 The first request of a new process also loads the NetBox URL configuration and the GraphQL schema, about 10 s, whatever the plugin does.
 
@@ -29,28 +29,38 @@ What this means:
 
 ## At a larger scale
 
-networkx alone, on synthetic graphs of the same shape (the database reads come on top):
+20 and 100 copies of the demo graph, built in memory, so the database reads come on top. The networkx columns are the previous version of the plugin, on networkx 3.7; the rustworkx columns are this version, on rustworkx 0.18.1. Median of 3 runs:
 
-| Size | Objects | Relations | Build | Peak memory | Change on a shared object, all hops | Max depth 2 |
-|------|---------|-----------|-------|-------------|-------------------------------------|-------------|
-| Demo | 7,000 | 11,000 | 0.3 s | 15 MiB | 5 ms | under 1 ms |
-| ×10 | 70,000 | 110,000 | 3.3 s | 146 MiB | 177 ms | 1 ms |
-| ×50 | 350,000 | 550,000 | 21 s | 765 MiB | 0.7 s | 6 ms |
-| ×100 | 700,000 | 1.1 million | 46 s | 1.5 GiB | 2.9 s | 1 ms |
+| Step | ×20 networkx | ×20 rustworkx | ×100 networkx | ×100 rustworkx |
+|------|--------------|---------------|---------------|----------------|
+| Objects, relations | 138,700, 229,000 | 138,700, 229,000 | 693,500, 1.1 million | 693,500, 1.1 million |
+| `dependency_graph()` | 2.0 s | 0.43 s | 22 s | 3.4 s |
+| One undirected view (`linked`, `referenced`, `everything`) | 0.4 to 0.8 s | 0.06 to 0.11 s | 2.0 to 6.9 s | 0.33 to 0.72 s |
+| `Topology` | 0.37 s | 0.09 s | 1.9 s | 0.46 s |
+| Single points of failure | 0.77 s | 0.26 s | 3.7 s | 1.5 s |
+| Change impact, 200 results or no limit | 9 to 13 ms | 9 to 14 ms | 9 to 14 ms | 9 to 15 ms |
+| Path mode, 10 paths | 0.3 to 2.1 ms | 0.3 to 2.3 ms | 0.4 to 2.4 ms | 0.4 to 2.6 ms |
+| Memory of the graph, the dependency graph, the views and `Topology` | 641 MiB | 180 MiB | 3.1 GiB | 0.8 GiB |
 
-The plugin itself, on 20 copies of the demo graph (138,700 nodes, 228,980 edges): change impact with 200 results 12 to 19 ms, `Topology` 0.6 s once, one failure simulation under 1 ms, and the single points of failure 0.8 s.
+Why the build stays linear:
+
+- **rustworkx keeps the nodes and edges in Rust.** Python keeps only the key of each node and the attribute dicts, which the graph and its views share.
+- **An analysis reads the edges once.** `edges_by_layer()` groups them by layer in one pass.
+- **The cabling orientation walks only the part of the network that each root reaches,** with no copy of the graph per root.
+- **The views keep the node indices of the graph,** so an edge is copied without its keys.
+- **The cycle collector of Python pauses during a large build.** The graph holds no reference cycle, but each full collection scans all of it again: at ×100, that took more than half of the time.
 
 With the build done once per process, the queries stay fast at ×100. What remains:
 
-- **Each process keeps its own graph.** NetBox runs several web workers, each with its own copy: at ×100, about 1.5 GiB each, and one build per worker after each restart. The next step is one shared graph process, or a more compact library such as rustworkx or igraph.
-- **A curated change rebuilds the curated layers.** At ×100 that takes tens of seconds after each cable or interface change. The next step is to update the cable orientation and the power paths in place.
+- **Each process keeps its own graph.** NetBox runs several web workers, each with its own copy: at ×100, about 0.8 GiB each, and one build per worker after each restart. The next step is one shared graph process.
+- **A curated change rebuilds the curated layers.** At ×100 that takes tens of seconds after each cable or interface change, most of it database reads. The next step is to update the cable orientation and the power paths in place.
 - **A change on a shared object** (a site, a device type, a tag) can reach hundreds of thousands of objects: the default of 200 results keeps the page usable.
 
 ## Does it use a graph database?
 
-No. NetBox keeps its data in plain PostgreSQL tables. The plugin reads them with the Django ORM and keeps the graph in Python memory with networkx, built once per process and updated from the change log. It does not use [Apache AGE](https://age.apache.org/) or another graph database, for this PoC:
+No. NetBox keeps its data in plain PostgreSQL tables. The plugin reads them with the Django ORM and keeps the graph in memory with rustworkx, built once per process and updated from the change log. It does not use [Apache AGE](https://age.apache.org/) or another graph database, for this PoC:
 
-- **The graph is small.** The demo has 6,936 nodes and 11,451 edges, and networkx answers a change impact in about 25 ms. The cost is the build, not the query.
+- **The graph is small.** The demo has 6,936 nodes and 11,451 edges, and a change impact takes about 10 ms. The cost is the build, not the query.
 - **A graph database does not remove the build.** NetBox writes to its own tables, so the plugin must copy every object and relation into the graph store and keep the copy in sync. That is the same work as the in-memory graph, plus a second store to keep correct.
 - **It changes the database.** AGE is a PostgreSQL extension that needs a privileged user, and many managed PostgreSQL services do not offer it.
 - **The rules are Python.** Cable orientation from the roots, tunnel roles and redundancy stay in Python with or without a graph store.

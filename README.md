@@ -2,7 +2,7 @@
 
 A proof-of-concept NetBox plugin that answers one question from the data already in NetBox: **if I change this asset, which other assets are impacted?** It also answers the questions around it: what does this asset depend on, how are two assets linked, what really breaks if it fails, and where are the single points of failure.
 
-No plugin table: the plugin reads NetBox and builds a graph in memory with [networkx](https://networkx.org/), once per process, then keeps it up to date from the NetBox change log. The graph holds every relation between two NetBox objects: foreign keys, many-to-many fields, generic (polymorphic) keys, object custom fields, the models of other plugins and [custom objects](https://github.com/netboxlabs/netbox-custom-objects). Curated rules on top of it give a direction to cables, power, virtualization and tunnels.
+No plugin table: the plugin reads NetBox and builds a graph in memory with [rustworkx](https://www.rustworkx.org/), once per process, then keeps it up to date from the NetBox change log. The graph holds every relation between two NetBox objects: foreign keys, many-to-many fields, generic (polymorphic) keys, object custom fields, the models of other plugins and [custom objects](https://github.com/netboxlabs/netbox-custom-objects). Curated rules on top of it give a direction to cables, power, virtualization and tunnels.
 
 https://github.com/user-attachments/assets/55548953-602a-4655-b7d0-fe41ebb9d1ad
 
@@ -30,7 +30,7 @@ The modules are listed in [docs/development.md](docs/development.md#code-layout)
 
 ## Installation
 
-The plugin needs NetBox 4.7 and `networkx`.
+The plugin needs NetBox 4.7 and `rustworkx` 0.18 or later.
 
 ```bash
 source /opt/netbox/venv/bin/activate
@@ -47,7 +47,7 @@ The local development environment (NetBox from source, PostgreSQL and Redis in D
 
 | Topic | Page |
 |-------|------|
-| How the graph is built from NetBox, kept up to date from the change log, and queried with networkx; the references layer | [docs/graph.md](docs/graph.md) |
+| How the graph is built from NetBox, kept up to date from the change log, and queried with rustworkx; the references layer | [docs/graph.md](docs/graph.md) |
 | The rules on top of the graph: tunnels, references, parts, failure simulation, direct relations; change impact versus failure | [docs/rules.md](docs/rules.md) |
 | Target types, layers, max depth and max results | [docs/filters.md](docs/filters.md) |
 | Measured performance, the larger scale, and why there is no graph database | [docs/performance.md](docs/performance.md) |

@@ -1,7 +1,6 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-import networkx as nx
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
@@ -10,6 +9,7 @@ from extras.models import CustomField
 from taggit.managers import TaggableManager
 
 from .graph import Layer, add_edge, add_key_node
+from .keyed import KeyedGraph
 from .relations import LINK_MODELS, OBJECT_FIELD_TYPES, LinkModel, PolymorphicThrough, is_ignored, polymorphic_throughs
 
 # The curated layers already model these links with their own rules (cable orientation, tunnel roles, contacts).
@@ -182,7 +182,7 @@ class ReferenceReader:
                             yield Reference(f"{target_label}:{target_pk}", f"{label}:{pk}", field.name, label)
 
 
-def add_references(graph: nx.MultiDiGraph, references: Iterable[Reference]) -> set[str]:
+def add_references(graph: KeyedGraph, references: Iterable[Reference]) -> set[str]:
     """Add the references as edges from the referenced object to the holder; return the holders."""
     holders: set[str] = set()
     for reference in references:
@@ -195,6 +195,6 @@ def add_references(graph: nx.MultiDiGraph, references: Iterable[Reference]) -> s
     return holders
 
 
-def add_references_layer(graph: nx.MultiDiGraph, excluded: frozenset[str] = frozenset()) -> None:
+def add_references_layer(graph: KeyedGraph, excluded: frozenset[str] = frozenset()) -> None:
     """Every stored link between two objects becomes an edge from the referenced object to the holder."""
     add_references(graph, ReferenceReader(excluded).references())
