@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 - Replace networkx with rustworkx: at 100 copies of the demo data, each process keeps 0.8 GiB instead of 3.1 GiB for the graph and its views.
 - Make the graph build grow linearly with the network: at 100 copies of the demo data, the dependency graph builds in 3.4 s instead of 22 s, an explorer view in 0.7 s instead of 7 s, and the single points of failure run in 1.5 s instead of 3.7 s.
+- Add `docs/rustworkx.md`: the networkx and rustworkx measurements on the demo data and at 20 and 100 copies, and the checks that both give the same answers.
 - Add a demo video to the README: change impact, dependencies, paths, failure simulation and single points of failure on the demo data.
 - Write the paths of the development guide relative to the plugin directory, and name the dev secret key and token pepper after the project.
 - Fix a change that commits late in the change log: the graph cache reads again the keys it has not seen yet, so the change is no longer skipped until the next full build.

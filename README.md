@@ -51,6 +51,7 @@ The local development environment (NetBox from source, PostgreSQL and Redis in D
 | The rules on top of the graph: tunnels, references, parts, failure simulation, direct relations; change impact versus failure | [docs/rules.md](docs/rules.md) |
 | Target types, layers, max depth and max results | [docs/filters.md](docs/filters.md) |
 | Measured performance, the larger scale, and why there is no graph database | [docs/performance.md](docs/performance.md) |
+| networkx versus rustworkx: the measured results, the same answers, Yen's algorithm | [docs/rustworkx.md](docs/rustworkx.md) |
 | The pages, the graph view and the permissions | [docs/ui.md](docs/ui.md) |
 | The REST API and the Python API | [docs/api.md](docs/api.md) |
 | The `netbox_graph` command | [docs/cli.md](docs/cli.md) |

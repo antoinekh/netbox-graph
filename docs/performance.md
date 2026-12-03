@@ -50,6 +50,8 @@ Why the build stays linear:
 - **The views keep the node indices of the graph,** so an edge is copied without its keys.
 - **The cycle collector of Python pauses during a large build.** The graph holds no reference cycle, but each full collection scans all of it again: at ×100, that took more than half of the time.
 
+The full measurements, with the first rustworkx port and the memory of each part, are in [rustworkx.md](rustworkx.md).
+
 With the build done once per process, the queries stay fast at ×100. What remains:
 
 - **Each process keeps its own graph.** NetBox runs several web workers, each with its own copy: at ×100, about 0.8 GiB each, and one build per worker after each restart. The next step is one shared graph process.
