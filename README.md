@@ -2,6 +2,10 @@
 
 A proof-of-concept NetBox plugin that answers one question from the data already in NetBox: **if I change this asset, which other assets are impacted?** It also answers the questions around it: what does this asset depend on, how are two assets linked, what really breaks if it fails, and where are the single points of failure.
 
+![Dependency explorer: the virtual machines and applications that a change on Scranton Feed A reaches, with the path to the ERP application highlighted](docs/explorer-graph.png)
+
+A change on the power feed `Scranton Feed A` (red, on the left) reaches 4 virtual machines and 2 applications (purple). Each column is one hop. The selected result, the ERP application, shows its path in the list on the right: power feed, PDU, ESXi host, virtual machine, application. Solid links come from the cabling, power, cluster and service rules; the dashed link is a reference found in the data, here the server list of a custom object.
+
 No plugin table: the plugin reads NetBox and builds a graph in memory with [rustworkx](https://www.rustworkx.org/), once per process, then keeps it up to date from the NetBox change log. The graph holds every relation between two NetBox objects: foreign keys, many-to-many fields, generic (polymorphic) keys, object custom fields, the models of other plugins and [custom objects](https://github.com/netboxlabs/netbox-custom-objects). Curated rules on top of it give a direction to cables, power, virtualization and tunnels.
 
 https://github.com/user-attachments/assets/55548953-602a-4655-b7d0-fe41ebb9d1ad
