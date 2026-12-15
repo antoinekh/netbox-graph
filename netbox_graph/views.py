@@ -211,7 +211,7 @@ def group_relations(relations: list[Relation], edge_class: EdgeClass) -> list[Re
             continue
         key = (relation.kind.value, relation.label)
         groups.setdefault(key, RelationGroup(relation.kind.value, relation.label, [])).relations.append(relation)
-    return sorted(groups.values(), key=lambda group: (group.kind, group.label))
+    return sorted(groups.values(), key=lambda group: (group.label, group.kind))
 
 
 class DependenciesView(generic.ObjectView):

@@ -3,7 +3,7 @@
 | Page | URL | Content |
 |------|-----|---------|
 | Impact tab | `/<object>/impact/` on every model with a page, plugin models included | Filter bar (target types, layers, max depth, max results), change impact with the dependency graph, impacted assets with their paths, what the object depends on, contacts to notify; buttons to simulate a failure and to open the explorer |
-| Dependencies tab | `/<object>/dependencies/` on every model with a page | Direct relations, impact and context columns, with the storage pattern of each |
+| Dependencies tab | `/<object>/dependencies/` on every model with a page | Direct relations, in an impact column and a context column |
 | Dependency explorer | `/plugins/graph/explorer/` | Dependencies mode and Path mode. The source and destination fields search every object of the graph as you type, custom objects included (`ERP (Application)`). A link can also give the source by its key: `?source=netbox_custom_objects.table3model:1` |
 | What if | `/plugins/graph/what-if/?objects=<key>` | One search field across every object that can fail; select one or more objects and simulate their failure. The Impact tab and the SPOF page link to it with the object selected |
 | Single points of failure | `/plugins/graph/single-points-of-failure/` | The result of the last background run: ranked list, filter by site, sort by devices, VMs or services, link to the simulation. The run time and the next run are shown, and a run that failed after the result; "Run now" (permission `core.add_job`) queues a run, one at a time even when two users click at the same moment |
