@@ -23,7 +23,8 @@ function drawNetBoxGraph() {
   const LINE_STYLES = { references: "dashed", context: "dotted" };
   const FIT_PADDING = 48;
   const MAX_FIT_ZOOM = 1.15;
-  const MIN_READABLE_ZOOM = 0.55;
+  // The card names are 13 px: below this zoom they show under 11 px and cannot be read.
+  const MIN_READABLE_ZOOM = 0.85;
   const MAX_ZOOM = 2.5;
   // A hop with many objects wraps into several narrow columns, so a wide screen is used instead of a tall one.
   const MAX_PER_COLUMN = 12;
@@ -49,6 +50,7 @@ function drawNetBoxGraph() {
   });
 
   const cards = new Map();
+  const natural = new Map();
   const sizes = new Map();
   data.nodes.forEach((node) => {
     const card = element("div", "nbg-card", "");
@@ -60,7 +62,11 @@ function drawNetBoxGraph() {
     cardLayer.append(card);
     cards.set(node.id, card);
   });
-  cards.forEach((card, id) => sizes.set(id, { w: card.offsetWidth, h: card.offsetHeight }));
+  cards.forEach((card, id) => {
+    // A width set to the rounded-down offsetWidth is a fraction of a pixel too small and ellipsizes the name.
+    const box = card.getBoundingClientRect();
+    natural.set(id, { w: Math.ceil(box.width), h: Math.ceil(box.height) });
+  });
 
   //
   // Layout: one column per hop from the source; what it depends on to the left, what it impacts to the right
@@ -156,6 +162,32 @@ function drawNetBoxGraph() {
     });
   }
 
+  // The columns of the drawing: one per hop, or several when a hop holds more than MAX_PER_COLUMN objects.
+  function columnSlices() {
+    const slices = [];
+    columnKeys.forEach((key) => {
+      const hop = columns.get(key);
+      const count = Math.ceil(hop.length / MAX_PER_COLUMN);
+      const perColumn = Math.ceil(hop.length / count);
+      for (let part = 0; part < count; part++) {
+        slices.push({ ids: hop.slice(part * perColumn, (part + 1) * perColumn), firstOfHop: part === 0 });
+      }
+    });
+    return slices;
+  }
+
+  function sizeCards(vertical) {
+    // A column of cards shares its widest width so the edges line up; side by side in a row, each card keeps its own.
+    columnSlices().forEach(({ ids }) => {
+      const widest = Math.max(...ids.map((id) => natural.get(id).w));
+      ids.forEach((id) => {
+        const w = vertical ? natural.get(id).w : widest;
+        sizes.set(id, { w, h: natural.get(id).h });
+        cards.get(id).style.width = `${w}px`;
+      });
+    });
+  }
+
   function positions(vertical) {
     const result = new Map();
     const gapBetweenHops = vertical ? 72 : 104;
@@ -163,24 +195,18 @@ function drawNetBoxGraph() {
     const gapAcross = vertical ? 16 : 20;
     let along = 0;
     let previousExtent = 0;
-    columnKeys.forEach((key, index) => {
-      const hop = columns.get(key);
-      const count = Math.ceil(hop.length / MAX_PER_COLUMN);
-      const perColumn = Math.ceil(hop.length / count);
-      for (let part = 0; part < count; part++) {
-        const column = hop.slice(part * perColumn, (part + 1) * perColumn);
-        const extent = Math.max(...column.map((id) => (vertical ? sizes.get(id).h : sizes.get(id).w)));
-        const gap = part === 0 ? gapBetweenHops : gapWithinHop;
-        along += index === 0 && part === 0 ? 0 : previousExtent / 2 + gap + extent / 2;
-        previousExtent = extent;
-        const across = column.map((id) => (vertical ? sizes.get(id).w : sizes.get(id).h));
-        let cursor = -(across.reduce((sum, size) => sum + size, 0) + gapAcross * (column.length - 1)) / 2;
-        column.forEach((id, row) => {
-          const center = cursor + across[row] / 2;
-          cursor += across[row] + gapAcross;
-          result.set(id, vertical ? { x: center, y: along } : { x: along, y: center });
-        });
-      }
+    columnSlices().forEach(({ ids: column, firstOfHop }, index) => {
+      const extent = Math.max(...column.map((id) => (vertical ? sizes.get(id).h : sizes.get(id).w)));
+      const gap = firstOfHop ? gapBetweenHops : gapWithinHop;
+      along += index === 0 ? 0 : previousExtent / 2 + gap + extent / 2;
+      previousExtent = extent;
+      const across = column.map((id) => (vertical ? sizes.get(id).w : sizes.get(id).h));
+      let cursor = -(across.reduce((sum, size) => sum + size, 0) + gapAcross * (column.length - 1)) / 2;
+      column.forEach((id, row) => {
+        const center = cursor + across[row] / 2;
+        cursor += across[row] + gapAcross;
+        result.set(id, vertical ? { x: center, y: along } : { x: along, y: center });
+      });
     });
     return result;
   }
@@ -269,6 +295,7 @@ function drawNetBoxGraph() {
     ];
   }
 
+  sizeCards(direction === "vertical");
   const initial = positions(direction === "vertical");
   const graph = cytoscape({
     container: container,
@@ -512,6 +539,8 @@ function drawNetBoxGraph() {
   function setDirection(target, button) {
     direction = target;
     const vertical = direction === "vertical";
+    sizeCards(vertical);
+    graph.nodes().forEach((node) => node.data("w", sizes.get(node.id()).w));
     const next = positions(vertical);
     graph.style(graphStyle());
     graph.maxZoom(MAX_FIT_ZOOM);

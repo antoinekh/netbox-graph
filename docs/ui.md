@@ -24,7 +24,8 @@ The graph follows the Infrahub Graph Traversal view, inside the NetBox look:
 - **The results are beside the graph**, each with its type and site. Select a result to highlight its path in the NetBox primary colour, with the relationship name on each link, and to zoom to it. The list then shows the steps of the path. Filter the list by name. A row of the result tables below the graph does the same.
 - **Select an object** in the graph to highlight the path to it, or its direct links when it is not a result. A second click on the selected result or object, or a click on the background, clears the selection. Double-click it, or use the open button of the toolbar, to open its page.
 - **Toolbar:** zoom out, fit, zoom in, direction, every relationship name, open the selected object.
-- A large answer starts at a readable zoom on the source, instead of a frame of dots. Fit shows everything.
+- A large answer starts on the source at a zoom where the names are at least 11 px, instead of a frame of dots. Fit shows everything.
+- The cards of one column have the same width, so their edges line up. Drawn top to bottom, each card keeps its own width.
 - The view follows the NetBox light and dark themes. Motion follows the reduced motion setting of the system.
 
 How it is built: [Cytoscape.js](https://js.cytoscape.org/) 3.30.4, vendored in the plugin static files (no CDN), draws the links and handles zoom and pan. The cards are HTML elements in a layer that follows the Cytoscape viewport, so their text stays sharp at any zoom and takes the NetBox fonts and colours from CSS. The layout is computed in `graph.js`: a breadth-first search gives the column of each object, and a few barycenter sweeps order each column to reduce crossings. There is no PNG export: a canvas export would lose the HTML cards.
