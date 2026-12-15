@@ -1,5 +1,4 @@
 {% extends 'generic/_base.html' %}
-{% load form_helpers %}
 
 {% block title %}Dependency explorer{% endblock %}
 
@@ -15,13 +14,33 @@
     <input type="hidden" name="mode" value="{{ mode }}">
     <div class="card">
       <div class="card-body">
-        {% for field in form %}
-          {% render_field field %}
-        {% endfor %}
-        <div class="text-end">
-          <a href="?mode={{ mode }}" class="btn btn-outline-secondary">Reset</a>
-          <button type="submit" class="btn btn-primary">Search</button>
-        </div>
+        {% if mode == 'path' %}
+          <div class="row g-2">
+            {% include 'netbox_graph/inc/field.html' with field=form.source column="col-12 col-lg-6" %}
+            {% include 'netbox_graph/inc/field.html' with field=form.destination column="col-12 col-lg-6" %}
+          </div>
+          <div class="row g-2 mt-1 align-items-end">
+            {% include 'netbox_graph/inc/field.html' with field=form.max_depth column="col-6 col-lg-2" %}
+            {% include 'netbox_graph/inc/field.html' with field=form.max_paths column="col-6 col-lg-2" %}
+            {% include 'netbox_graph/inc/field.html' with field=form.paths column="col-12 col-lg-4" %}
+            <div class="col-12 col-lg-4 text-end">
+              <a href="?mode={{ mode }}" class="btn btn-outline-secondary">Reset</a>
+              <button type="submit" class="btn btn-primary">Search</button>
+            </div>
+          </div>
+        {% else %}
+          <div class="row g-2">
+            {% include 'netbox_graph/inc/field.html' with field=form.source column="col-12 col-lg-8" %}
+            {% include 'netbox_graph/inc/field.html' with field=form.direction column="col-12 col-lg-4" %}
+          </div>
+          <div class="row g-2 mt-1 align-items-end">
+            {% include 'netbox_graph/inc/limits_fields.html' %}
+            <div class="col-12 col-lg-3 text-end">
+              <a href="?mode={{ mode }}" class="btn btn-outline-secondary">Reset</a>
+              <button type="submit" class="btn btn-primary">Search</button>
+            </div>
+          </div>
+        {% endif %}
       </div>
     </div>
   </form>
@@ -41,7 +60,7 @@
 
   {% if connection %}
     <div class="card">
-      <h2 class="card-header">Paths <span class="badge text-bg-primary rounded-pill">{{ connection.paths|length }}</span></h2>
+      <h2 class="card-header">Paths <span class="badge text-bg-primary rounded-pill ms-1">{{ connection.paths|length }}</span></h2>
       <div class="card-body">
         {% if connection.kind == "depends" %}
           <strong>{{ connection.end.name }}</strong> depends on <strong>{{ connection.start.name }}</strong>: a change on {{ connection.start.name }} impacts {{ connection.end.name }}.

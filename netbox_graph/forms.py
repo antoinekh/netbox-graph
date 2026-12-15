@@ -36,9 +36,9 @@ class LimitsForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields["target_types"].choices = type_choices(types)
         default = get_settings().default_max_results
+        self.fields["max_depth"].widget.attrs.update({"class": "form-control", "placeholder": "no limit"})
         self.fields["max_results"].widget.attrs.update(
-            placeholder=str(default) if default else "no limit",
-            title="0 means no limit",
+            {"class": "form-control", "placeholder": str(default) if default else "no limit", "title": "0 means no limit"}
         )
 
     def limits(self) -> Limits:
@@ -114,8 +114,8 @@ class PathChoice(StrEnum):
 class PathForm(ObjectChoicesMixin, forms.Form):
     source = forms.ChoiceField()
     destination = forms.ChoiceField()
-    max_depth = forms.IntegerField(required=False, min_value=1, max_value=30, initial=10)
-    max_paths = forms.IntegerField(required=False, min_value=1, max_value=100, initial=10)
+    max_depth = forms.IntegerField(required=False, min_value=1, max_value=30, initial=10, widget=forms.NumberInput(attrs={"class": "form-control"}))
+    max_paths = forms.IntegerField(required=False, min_value=1, max_value=100, initial=10, widget=forms.NumberInput(attrs={"class": "form-control"}))
     paths = forms.ChoiceField(
         required=False,
         choices=((PathChoice.SHORTEST, "Shortest paths only"), (PathChoice.ALL, "Every path within the max depth")),

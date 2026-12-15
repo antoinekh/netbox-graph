@@ -63,7 +63,7 @@ def report_context(report: ImpactReport, user) -> dict:
 
 
 # (label, node state): the graph styles each state, so the legend and the cards share one colour.
-FAILURE_LEGEND = (("Failed", Role.FAILED), ("Down", Role.DOWN), ("Degraded", Role.DEGRADED), ("Healthy neighbour", Role.HEALTHY), ("To notify", Role.NOTIFY))
+FAILURE_LEGEND = (("Failed", Role.FAILED), ("Down", Role.DOWN), ("Degraded", Role.DEGRADED), ("Healthy neighbor", Role.HEALTHY), ("To notify", Role.NOTIFY))
 IMPACT_LEGEND = (("Changed", Role.SOURCE), ("Impacted", Role.DEPENDENT), ("Depends on", Role.DEPENDENCY), ("On a path", Role.PATH))
 PATH_LEGEND = (("From", Role.SOURCE), ("To", Role.TARGET), ("On a path", Role.PATH))
 DEPENDENCIES_LEGEND = (("Source", Role.SOURCE), ("Result", Role.TARGET), ("On a path", Role.PATH))
