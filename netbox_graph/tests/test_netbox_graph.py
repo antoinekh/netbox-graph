@@ -124,7 +124,7 @@ class RelationDiscoveryTest(TestCase):
 
         relations = {(r.kind, r.label, str(r.obj)) for r in discover_relations(address)}
 
-        self.assertIn((RelationKind.REVERSE, "device (primary_ip4)", "router"), relations)
+        self.assertIn((RelationKind.REVERSE, "device (primary ip4)", "router"), relations)
 
 
 class RedundantTopology:

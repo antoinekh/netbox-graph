@@ -32,7 +32,7 @@ from .graph import (
 )
 from .keyed import Edge, KeyedGraph, shortest_simple_paths, without_cycle_collection
 from .references import Reference, add_references, add_references_layer
-from .relations import is_ignored
+from .relations import field_label, is_ignored
 from .settings import get_settings
 from .simulation import Topology
 
@@ -341,11 +341,11 @@ class Connection:
 
 
 def relation_name(relation: str) -> str:
-    """`dcim.cable` reads as `cable`, like a relationship name in Infrahub."""
+    """`dcim.cable` reads as `cable` and the field `device_type` as `device type`, like a relationship name in Infrahub."""
     try:
         return str(apps.get_model(relation)._meta.verbose_name)
     except (LookupError, ValueError):
-        return relation
+        return field_label(relation)
 
 
 @dataclass(frozen=True)

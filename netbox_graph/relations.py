@@ -183,9 +183,14 @@ def discover_relations(obj: models.Model) -> list[Relation]:
     ]
 
 
+def field_label(name: str) -> str:
+    """`device_type` reads as `device type`, like the NetBox field labels."""
+    return name.replace("_", " ")
+
+
 def _relation(kind: RelationKind, label: str, related: models.Model, via: models.Model | None = None, classify_as: str | None = None) -> Relation:
     edge_class = edge_class_for(classify_as or related._meta.label_lower)
-    return Relation(kind=kind, edge_class=edge_class, label=label, obj=related, via=via)
+    return Relation(kind=kind, edge_class=edge_class, label=field_label(label), obj=related, via=via)
 
 
 def _is_hidden(field: models.Field) -> bool:

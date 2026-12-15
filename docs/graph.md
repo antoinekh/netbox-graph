@@ -20,7 +20,7 @@ The curated layers give 450 nodes and 558 edges on the demo data. With the refer
 
 A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. rustworkx names a node by an integer index, so `keyed.py` keeps the map between both; every function of the plugin uses the key. Node and edge data are dicts, shared by the graph and its views. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 2.5 s, three times the build, because of `__str__()` and `get_absolute_url()`.
 
-Each edge has a `layer` and a `relation`; a cable edge also has its `cables`. In a curated layer, `relation` is the NetBox model that holds the link (`cable`, `power outlet`, `tunnel termination`). In the references layer, it is the field name (`scope`, `device_type`, `wan_hub`, `servers`). The UI shows it as the relationship name. `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
+Each edge has a `layer` and a `relation`; a cable edge also has its `cables`. In a curated layer, `relation` is the NetBox model that holds the link (`cable`, `power outlet`, `tunnel termination`). In the references layer, it is the field name (`scope`, `device_type`, `wan_hub`, `servers`). The UI shows it as the relationship name, with spaces for underscores (`device type`). `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
 
 ## The references layer: every other relation
 

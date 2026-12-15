@@ -557,7 +557,7 @@ def single_points_of_failure(graph: KeyedGraph | None = None) -> list[SinglePoin
     graph = topology.graph
     physical = topology.physical.simplified()
 
-    candidates: list[tuple[str, str]] = [(key, "articulation point") for key in physical.articulation_points()]
+    candidates: list[tuple[str, str]] = [(key, "single path") for key in physical.articulation_points()]
     candidates += [
         (key, "power")
         for key, data in graph.nodes()

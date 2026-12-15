@@ -62,7 +62,7 @@
         {% for row in rows %}
           <tr>
             <td><a href="{{ row.spof.url }}">{{ row.spof.name }}</a></td>
-            <td>{{ row.spof.kind }}</td>
+            <td>{{ row.spof.kind|capfirst }}</td>
             <td>{{ row.spof.site|default:"&mdash;" }}</td>
             <td>{{ row.spof.impacted_devices }}</td>
             <td>{{ row.spof.impacted_vms }}</td>
