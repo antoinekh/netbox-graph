@@ -15,7 +15,8 @@
 [data-state="degraded"] { --nbg-state: var(--tblr-yellow); }
 [data-state="ok"] { --nbg-state: var(--tblr-green); }
 [data-state="notify"] { --nbg-state: var(--tblr-cyan, #17a2b8); }
-[data-state="path"] { --nbg-state: var(--tblr-border-color); }
+/* The border colour is too faint for an outline (WCAG asks 3:1), and the legend chip sits on a white header. */
+[data-state="path"] { --nbg-state: var(--tblr-secondary); }
 
 .nbg-graph-header {
   display: flex;
