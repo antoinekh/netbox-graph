@@ -85,6 +85,8 @@ class PanelRow:
     hops: int
     keys: tuple[str, ...]
     steps: tuple[PanelStep, ...]
+    # Several results can share a name, such as one patch panel per site.
+    site: str = ""
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,7 @@ def panel_rows(source: Asset, items: list[ImpactedAsset]) -> list[PanelRow]:
             hops=item.hops,
             keys=item.keys,
             steps=(start, *(PanelStep(step.asset.name, step.asset.url, step.relation) for step in item.path)),
+            site=item.asset.site,
         )
         for item in sorted(items, key=lambda item: (item.hops, item.asset.name))
     ]

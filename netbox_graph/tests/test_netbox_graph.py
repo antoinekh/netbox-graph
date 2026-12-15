@@ -573,6 +573,15 @@ class ImpactTabTest(RedundantTopology, TestCase):
         self.assertEqual([item.asset.name for item in impact.dependents], ["access"])
         self.assertEqual({node["label"] for node in impact.visual["nodes"]}, {"core1", "access"})
 
+    def test_panel_rows_name_the_site(self):
+        self.add_permissions("dcim.view_device")
+        url = reverse("dcim:device_impact", kwargs={"pk": self.core1.pk})
+
+        response = self.client.get(url)
+
+        impacted = response.context["graph_sections"][0]
+        self.assertEqual({(row.name, row.site) for row in impacted.rows}, {("access", self.access.site.name), ("leaf", self.leaf.site.name)})
+
 
 class GraphCacheTest(RedundantTopology, TestCase):
     """The graph is built once, then follows the change log."""

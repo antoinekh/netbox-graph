@@ -40,7 +40,7 @@
                       <li class="nbg-row" data-path="{{ row.keys|join:',' }}" data-name="{{ row.name|lower }}">
                         <button type="button" class="nbg-row-main" aria-expanded="false">
                           <span class="nbg-row-name">{{ row.name }}</span>
-                          <span class="nbg-row-type">{{ row.type }}</span>
+                          <span class="nbg-row-type">{{ row.type }}{% if row.site %} · {{ row.site }}{% endif %}</span>
                           <span class="nbg-hops">{{ row.hops }} hop{{ row.hops|pluralize }}</span>
                         </button>
                         <ol class="nbg-steps" hidden>
