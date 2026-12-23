@@ -1,6 +1,6 @@
 from core.choices import JobStatusChoices
 from core.models import Job
-from django.db import connection, transaction
+from django.db import connection, models, transaction
 from netbox.jobs import JobRunner, system_job
 
 from .settings import get_settings
@@ -24,16 +24,23 @@ class SinglePointsOfFailureJob(JobRunner):
         spofs = single_points_of_failure()
         self.job.data = {"format": RESULT_FORMAT, "spofs": [spof_to_data(spof) for spof in spofs]}
         self.logger.info(f"{len(spofs)} single points of failure")
+        # NetBox keeps its jobs for months and a result grows with the network, but the page reads the last one only.
+        # The previous result stays until the next run, because this one is saved after this method.
+        self.get_jobs().filter(data__isnull=False).exclude(pk__in=_results().values("pk")[:1]).update(data=None)
+
+
+def _results() -> models.QuerySet:
+    """The completed runs with a result that the page can read, the last one first."""
+    return (
+        SinglePointsOfFailureJob.get_jobs()
+        .filter(status=JobStatusChoices.STATUS_COMPLETED, data__format=RESULT_FORMAT)
+        .order_by("-completed")
+    )
 
 
 def latest_result() -> tuple[Job | None, list[SinglePointOfFailure]]:
     """The last completed run and its single points of failure."""
-    job = (
-        SinglePointsOfFailureJob.get_jobs()
-        .filter(status=JobStatusChoices.STATUS_COMPLETED, data__format=RESULT_FORMAT)
-        .order_by("-completed")
-        .first()
-    )
+    job = _results().first()
     return job, [spof_from_data(data) for data in job.data["spofs"]] if job else []
 
 

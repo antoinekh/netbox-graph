@@ -47,7 +47,7 @@ from vpn.models import L2VPN, L2VPNTermination, Tunnel, TunnelTermination
 from netbox_graph.cache import GRAPH, Batch, Update, choose_update, read_changes
 from netbox_graph.graph import build_graph
 from netbox_graph.impact import Explorer, Limits, resolve_types
-from netbox_graph.jobs import SinglePointsOfFailureJob, request_run
+from netbox_graph.jobs import SinglePointsOfFailureJob, latest_result, request_run
 from netbox_graph.management.commands.netbox_graph import Command
 from netbox_graph.relations import EdgeClass, RelationKind, discover_relations
 from netbox_graph.settings import get_settings
@@ -594,6 +594,14 @@ class SinglePointsOfFailureJobTest(TestCase):
 
         names = {row.spof.name for row in self.client.get(self.url()).context["rows"]}
         self.assertEqual(names, {"Panel A", "Feed A"})
+
+    def test_only_the_last_results_are_kept(self):
+        runs = [SinglePointsOfFailureJob.enqueue(immediate=True) for _ in range(4)]
+        for run in runs:
+            run.refresh_from_db()
+
+        self.assertEqual([run.data is None for run in runs], [True, True, False, False])
+        self.assertEqual(latest_result()[0], runs[-1])
 
     def test_running_the_job_needs_the_job_permission(self):
         self.add_permissions("dcim.view_device")
