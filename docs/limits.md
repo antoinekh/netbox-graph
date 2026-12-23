@@ -6,7 +6,9 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 
 - A dependency that NetBox does not hold does not exist for the plugin: BGP sessions, IGP adjacencies, MPLS LSPs, the underlay path of an overlay, application dependencies between VMs. The DMVPN tunnel rides on the Internet circuits, but nothing in NetBox says so.
 - The physical layer comes from traced cable paths. An incomplete path, an uncabled device or a missing patch panel changes the answer. A device with no cabled power port is assumed always powered.
-- LAGs, virtual chassis and FHRP groups are references, not redundancy: the failure simulation ignores them. Wireless links, virtual circuits and front-to-rear port mappings inside a device are not followed beyond what the cable path already holds.
+- The status of an object is not read. A planned or decommissioning cable, device or circuit counts as one in service: a cable that is only planned can hide a single point of failure.
+- Cooling is not simulated. The cooling sources, feeds and ports of NetBox 4.7 are references only.
+- LAGs, virtual chassis and FHRP groups are references, not redundancy: the failure simulation ignores them, the virtual IP of an FHRP group included. Wireless links, virtual circuits and front-to-rear port mappings inside a device are not followed beyond what the cable path already holds.
 - The physical layer is drawn between devices, not between interfaces. Interfaces come from the references layer: an interface depends on its device and its cable, and an IP on its interface.
 
 **"The holder depends on what it references" is a rule of thumb.**
@@ -38,7 +40,7 @@ This plugin is a proof of concept. It shows that NetBox already holds enough dat
 
 - Only NetBox 4.7 is tested, with the demo data. `get_default_template()` and the `_path` and `_site` cached fields are NetBox internals, not the public plugin API.
 - Only `netbox-custom-objects` 1.0.0 is tested. The polymorphic multi-object fields of custom objects are read from the plugin link tables (`source`, `content_type_id`, `object_id` columns, table named `custom_objects_<id>_<field>`), an internal of that plugin. Custom object pages get no plugin tab.
-- The type of a custom object is named after its type (`application`), but its graph key uses the generated model name (`netbox_custom_objects.table3model:1`).
+- The type of a custom object is named after its type (`application`), but its graph key uses the generated model name (`netbox_custom_objects.table1model:1`).
 - The search fields find what the NetBox search index holds. An object of a model without a search index (a model of another plugin that does not register one) can be a source only through its key in the URL.
 - The tabs are registered once, when NetBox starts. A model added later (a new plugin) needs a restart.
 

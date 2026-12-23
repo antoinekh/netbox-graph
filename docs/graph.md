@@ -4,21 +4,23 @@
 
 ## 1. Build: `graph.build_graph()` and `references.add_references_layer()`
 
-Each process builds the graph once, on first use, then keeps it up to date (see [Kept up to date from the change log](#kept-up-to-date-from-the-change-log)). There is no plugin table. The build reads NetBox through the Django ORM, layer by layer. The five curated layers come first, with their own rules:
+Each process builds the graph once, on first use, then keeps it up to date (see [Kept up to date from the change log](#kept-up-to-date-from-the-change-log)). There is no plugin table. The build reads NetBox through the Django ORM, layer by layer. The five curated layers come first, in one `REPEATABLE READ` transaction: all their queries see the same state of the database, so an object that someone creates or deletes during the build cannot leave a link without its end. Each layer has its own rules:
 
 | Step | What it reads | Nodes | Edges, from supplier to dependent | Queries on the demo |
 |------|---------------|-------|-----------------------------------|---------------------|
-| Devices and circuits | `Device` with role and site, `CircuitTermination` for the circuit sites, `Circuit`, `ProviderNetwork` | every device, circuit and provider network | none | 40 |
+| Devices and circuits | `Device` with role and site, `CircuitTermination` for the circuit sites, `Circuit`, `ProviderNetwork` | every device, circuit and provider network | none | 7 |
 | Physical | every `CablePath` that is not a power path; each element of `CablePath.path` is resolved to its owner (the device of an interface or a port, the circuit of a termination) | none | one edge per cable, or per circuit hop, between two owners | 7 |
 | Power | `PowerPanel`, `PowerFeed`, the `CablePath` of each cabled `PowerPort`, and the last hop of every path resolved in bulk | panels, feeds | panel to feed; feed or PDU to device | 7 |
 | Virtualization | `Device.cluster`, `VirtualMachine.cluster`, `VirtualMachine.device` | clusters, VMs | host to cluster, cluster to VM, host to pinned VM | 2 |
-| Services | `TunnelTermination`, `L2VPNTermination`, tagged and untagged VLANs of the terminated VLANs, `IPAddress.assigned_object` | interfaces that a service uses, tunnels, L2VPNs, VLANs, IPs | device to interface, interface to tunnel, L2VPN, VLAN or IP, VLAN to L2VPN | 22 |
-| Context | sites with devices, `ContactAssignment` | sites, contacts | site to device, contact to object | 19 |
-| References | every other stored link, see [the references layer](#the-references-layer-every-other-relation) | every object that holds or receives a link | from the referenced object to the holder | 140 |
+| Services | `TunnelTermination`, `L2VPNTermination`, tagged and untagged VLANs of the terminated VLANs, `IPAddress.assigned_object` | interfaces that a service uses, tunnels, L2VPNs, VLANs, IPs | device to interface, interface to tunnel, L2VPN, VLAN or IP, VLAN to L2VPN | 11 |
+| Context | sites with devices, `ContactAssignment` | sites, contacts | site to device, contact to object | 2 |
+| References | every other stored link, see [the references layer](#the-references-layer-every-other-relation) | every object that holds or receives a link | from the referenced object to the holder | 138 |
 
-The curated layers give 450 nodes and 558 edges on the demo data. With the references layer, the `KeyedGraph` (a rustworkx `PyDiGraph` that allows parallel edges) has 6,936 nodes and 11,451 edges, built in about 0.45 s with 235 SQL queries.
+The number of queries depends on the installed models, not on the number of objects. A relation that a page or a layer needs for many objects is read with `prefetch_related()` or with the `FETCH_PEERS` fetch mode of Django 6.1, which loads it for all of them at once.
 
-A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. rustworkx names a node by an integer index, so `keyed.py` keeps the map between both; every function of the plugin uses the key. Node and edge data are dicts, shared by the graph and its views. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 2.5 s, three times the build, because of `__str__()` and `get_absolute_url()`.
+The curated layers give 450 nodes and 558 edges on the demo data. With the references layer, the `KeyedGraph` (a rustworkx `PyDiGraph` that allows parallel edges) has 6,936 nodes and 11,451 edges, built in about 0.25 s with 177 SQL queries.
+
+A node key is `<app_label>.<model>:<pk>`, so any NetBox object maps to one node and back. rustworkx names a node by an integer index, so `keyed.py` keeps the map between both; every function of the plugin uses the key. Node and edge data are dicts, shared by the graph and its views. The curated layers load each object, so their nodes carry a name and a URL. The references layer reads only keys (`values_list`), so its nodes get their name and URL from `describe()` when an answer shows them, with one query per type. Loading all 6,936 names would take 0.4 s, more than the whole build, because of `__str__()` and `get_absolute_url()`.
 
 Each edge has a `layer` and a `relation`; a cable edge also has its `cables`. In a curated layer, `relation` is the NetBox model that holds the link (`cable`, `power outlet`, `tunnel termination`). In the references layer, it is the field name (`scope`, `device_type`, `wan_hub`, `servers`). The UI shows it as the relationship name, with spaces for underscores (`device type`). `edge_class` comes from the single mapping `EDGE_CLASSES` in `relations.py`. `cables` lets a simulation cut one cable.
 
@@ -76,10 +78,10 @@ Every answer then goes through `permissions.py` before it reaches the HTML page,
 - **Updated before each use.** One query reads the change log entries made since then, by any web or background worker: the change log is the event stream that every process shares. A NetBox signal fires only in the process that makes the change, so it cannot update the other workers.
 - **Late commits are not lost.** A transaction gets its change log key when it writes, and other processes see it when it commits, so a lower key can appear after a higher one. The cache keeps the keys it has not seen below the last one, and reads them again with the next query. A build also notes the recent keys that are not visible yet. The graph reads the current state of each changed object, so the order of the changes does not matter.
 - **A changed object** gets its references read again (its fields, its tags, its custom fields, the links of custom objects), and its dependency edges derived again. A deleted object leaves the graph. A changed object keeps its last name, marked stale, and gets its name loaded again when it is shown: each node has a name state (key only, named, stale, missing).
-- **A change that can move a curated rule** (a device, a cable, a port, a power object, a circuit, an IP address, a VLAN, a VM, a cluster, a tunnel, a contact...) builds the five curated layers again and keeps the references layer: 0.5 to 1 s on the demo.
+- **A change that can move a curated rule** (a device, a cable, a port, a power object, a circuit, an IP address, a VLAN, a VM, a cluster, a tunnel, a contact...) builds the five curated layers again and keeps the references layer: about 0.16 s on the demo.
 - **A full build** happens after more than `graph_max_changes` changes at once (500), after a change to a custom field or a custom object type, and when the graph is older than `graph_max_age` (one hour). The age limit catches the changes that NetBox does not log: a script in `nbshell`, a bulk `QuerySet.update()`, a database restore.
 - **One rule decides** (`choose_update()` in `cache.py`): nothing to do, read the references again, rebuild the curated layers, or build the whole graph.
 - **The explorer is the only writer of its graph.** After the build, `Explorer.apply()` is the only change. A change that fails halfway drops the graph, and the next request builds a new one.
 - **One request at a time per process** uses the graph, because an update changes it in place. A query takes a few milliseconds, so the wait is short.
 
-On the demo, a page that reuses the graph spends 29 ms and 1 query on it, against 0.8 s and 235 queries for a build.
+On the demo, a page that reuses the graph spends 1 ms and 1 query to check the change log, against 0.25 s and 177 queries for a build.

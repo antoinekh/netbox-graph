@@ -20,7 +20,7 @@ Change on device dmi01-scranton-rtr01
 Impacted by the change (2)
   Tunnels (2)
     2  DMVPN-DM   via dmi01-scranton-rtr01 Tunnel0
-    3  Stamford-Yonkers   via dmi01-stamford-rtr01 > dmi01-stamford-rtr01 Tunnel1
+    3  Stamford-Yonkers   via dmi01-yonkers-rtr01 > dmi01-yonkers-rtr01 Tunnel1
 
 Depends on (0)
 
@@ -36,4 +36,4 @@ The same filters on the Impact tab: `/dcim/devices/9/impact/?target_types=vpn.tu
 
 The filters apply to both lists, "impacted by the change" and "depends on". The contacts follow the shown results.
 
-Path mode is different: it lists paths, and the number of paths between two objects can grow very fast with the depth. It keeps a default of 10 hops and 10 paths, which you can raise.
+Path mode is different: it lists paths, and the number of paths between two objects can grow very fast with the depth. It keeps a default of 10 hops and 10 paths, which you can raise up to 30 hops and 100 paths on the page and in the API. The command line takes any number of hops and lists 10 paths at most.

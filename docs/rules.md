@@ -6,8 +6,8 @@
 - **References.** The holder depends on what it references. Where a curated layer already links two objects, its edge wins and the reference is left out: the cable orientation and the tunnel rules stay as they are.
 - **Parts.** An interface, a port, a bay, a module or a port mapping is part of its device; a VM interface or disk is part of its VM; a component template is part of its device type. The parts of the source appear in the paths, not in the results. The parts of a result are listed only when the result itself is not, so a change on a router lists the impacted devices, not their 900 interfaces. A type filter that asks for a part type (`interface`) lists every part.
 - **VLANs.** A VLAN depends on the interfaces that carry it, and an L2VPN on its VLAN and interface terminations.
-- **IP addresses** depend on their interface, so on its device or VM.
-- **Contacts** are never traversed. The answer lists the contacts of the source, of every shown result and of the sites of the shown devices.
+- **IP addresses** depend on their interface, so on its device or VM. The virtual IP of an FHRP group depends on the group, through the references.
+- **Contacts** are never traversed. They can be assigned to any object, a rack or a tenant included. The answer lists the contacts of the source, of every shown result and of the sites of the shown devices.
 
 ### Failure simulation, step by step
 
@@ -37,4 +37,4 @@ Each relation is classed **impact** or **context** by `EDGE_CLASSES` in `relatio
 
 ![Change impact versus failure simulation on ncsu-coreswitch1](change-vs-failure.drawio.svg)
 
-Change impact lists **exposure**: every asset that depends on the changed one, whatever the redundancy. It answers the CAB question "who must know, what must we watch". Failure simulation lists **outage**: only what loses every path to a root, after power, redundancy and service rules. The same core switch has 12 impacted assets on a change and none on a failure.
+Change impact lists **exposure**: every asset that depends on the changed one, whatever the redundancy. It answers the CAB question "who must know, what must we watch". Failure simulation lists **outage**: only what loses every path to a root, after power, redundancy and service rules. The same core switch has 18 impacted assets on a change and none on a failure.

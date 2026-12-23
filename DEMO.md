@@ -33,7 +33,7 @@ $ manage.py netbox_graph --failure ncsu-coreswitch1
 Failed: ncsu-coreswitch1
 
 Context
-  contacts (1)
+  Contacts (1)
     notify   NCSU Network Operations: Operational contact of device ncsu-coreswitch1
 ```
 
@@ -43,8 +43,8 @@ A change on the core switch touches the three buildings, so the CAB must know ab
 
 The Scranton comms closet has one utility feed for its PDU, which powers the router, the switch and both ESXi hosts.
 
-- Impact tab: <http://localhost:8000/dcim/power-feeds/51/impact/>
-- Failure: <http://localhost:8000/plugins/graph/what-if/?objects=dcim.powerfeed:51>
+- Impact tab: <http://localhost:8000/dcim/power-feeds/49/impact/>
+- Failure: <http://localhost:8000/plugins/graph/what-if/?objects=dcim.powerfeed:49>
 
 ```text
 $ manage.py netbox_graph --failure feed:"Scranton Feed A"
@@ -89,24 +89,24 @@ $ manage.py netbox_graph --path ncsu117-distswitch1 ncsu128-distswitch1
 Neither object depends on the other; they are linked by 2 path(s):
 
   path 1, 8 hops: ncsu117-distswitch1
-    -> cable (xe-0/0/0 - Port 1): PP:MDF
+    -> cable (xe-0/0/3 - Port 4): PP:MDF
     -> cable (Rear Splice - term Z): 350927
     -> cable (term A - Rear Splice): PP:B117
-    -> cable (Port 1 - xe-0/0/0): ncsu-coreswitch1
-    -> cable (Port 1 - xe-0/0/4): PP:B128
+    -> cable (Port 2 - xe-0/0/1): ncsu-coreswitch1
+    -> cable (Port 2 - xe-0/0/5): PP:B128
     -> cable (term A - Rear Splice): 319031
     -> cable (Rear Splice - term Z): PP:MDF
-    -> cable (xe-0/0/0 - Port 1): ncsu128-distswitch1
+    -> cable (xe-0/0/3 - Port 4): ncsu128-distswitch1
 
   path 2, 8 hops: ncsu117-distswitch1
-    -> cable (xe-0/0/0 - Port 1): PP:MDF
+    -> cable (xe-0/0/3 - Port 4): PP:MDF
     -> cable (Rear Splice - term Z): 350927
     -> cable (term A - Rear Splice): PP:B117
-    -> cable (Port 3 - xe-0/0/0): ncsu-coreswitch2
-    -> cable (Port 3 - xe-0/0/4): PP:B128
+    -> cable (Port 4 - xe-0/0/1): ncsu-coreswitch2
+    -> cable (Port 4 - xe-0/0/5): PP:B128
     -> cable (term A - Rear Splice): 319031
     -> cable (Rear Splice - term Z): PP:MDF
-    -> cable (xe-0/0/0 - Port 1): ncsu128-distswitch1
+    -> cable (xe-0/0/3 - Port 4): ncsu128-distswitch1
 ```
 
 Each hop between two devices stands for several parallel cables; the label shows one of them. The curated links come first: the two switches also share their device type, role and tenant, so a 2-hop path through any of them exists, but the references are only tried when no curated path exists.
@@ -117,7 +117,7 @@ The references layer follows every stored link of every model. The seed adds two
 
 A site: its prefixes point to it through the generic key `scope`, the applications through their `site` field:
 
-- Impact tab: <http://localhost:8000/dcim/sites/10/impact/?target_types=ipam.prefix&target_types=netbox_custom_objects.table3model&max_depth=1>
+- Impact tab: <http://localhost:8000/dcim/sites/10/impact/?target_types=ipam.prefix&target_types=netbox_custom_objects.table1model&max_depth=1>
 
 ```text
 $ manage.py netbox_graph site:DM-Scranton --types prefix,application --max-depth 1
@@ -144,7 +144,7 @@ Contacts to notify (3)
 
 What the ERP application depends on, one hop away: each field kind gives a direct dependency.
 
-- Explorer: <http://localhost:8000/plugins/graph/explorer/?mode=dependencies&source=netbox_custom_objects.table3model:1&direction=upstream>
+- Explorer: <http://localhost:8000/plugins/graph/explorer/?mode=dependencies&source=netbox_custom_objects.table1model:1&direction=upstream>
 
 ```text
 $ manage.py netbox_graph application:ERP --max-depth 1

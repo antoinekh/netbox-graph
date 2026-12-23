@@ -1,21 +1,22 @@
 # Performance
 
-Measured on the demo data (74 devices, 184 VMs, 6,936 graph nodes), NetBox 4.7.5 from source, Python 3.13, rustworkx 0.18.1, `DEBUG` on, warm process, median of 5 runs in each of 3 processes:
+Measured on the demo data (74 devices, 184 VMs, 6,936 graph nodes), NetBox 4.7.5 from source, PostgreSQL 16 on the same machine, Python 3.13, rustworkx 0.18.1, `DEBUG` on, warm process, median of 5 runs:
 
 | Step | Time | SQL queries |
 |------|------|-------------|
-| `build_graph()`, the five curated layers (450 nodes) | 200 ms | 97 |
-| `add_references_layer()` (6,936 nodes, 11,451 edges) | 235 ms | 140 |
-| `dependency_graph()` and roots | 17 ms | 0 |
-| `Explorer()`: all of the above, once per process | 445 ms | 235 |
+| `build_graph()`, the five curated layers (450 nodes) | 90 ms | 39 |
+| `add_references_layer()` (6,936 nodes, 11,451 edges) | 150 ms | 138 |
+| `dependency_graph()` and roots | 11 ms | 0 |
+| `Explorer()`: all of the above, once per process | 255 ms | 177 |
 | A page that reuses the graph: change log check | 1 ms | 1 |
-| Change impact of the hub router, a site or a tag (default 200 results) | 9 to 11 ms | 1, plus one per shown type the first time |
-| Path mode between two routers, up to 10 paths | 0.3 to 2.3 ms | 1 |
-| `Topology` of the failure simulation, once per graph | 6 ms | 0 |
-| What if: failure of the hub router | 1 ms | 0 to 2 |
-| Search field of the explorer or What if (NetBox search index) | 15 to 21 ms | 5 to 9 |
-| A logged change applied to the graph: one object, or the curated layers again | 12 ms, or 0.26 s | a few, or 97 |
-| Single points of failure (background job, one simulation per candidate) | 24 ms | 3 |
+| Change impact of the hub router, a site or a tag (default 200 results) | 6 to 9 ms | 0, plus one per shown type the first time |
+| Path mode between two devices, up to 10 paths | 0.1 to 8 ms | 0, plus one per shown type the first time |
+| `Topology` of the failure simulation, once per graph | 3 ms | 0 |
+| What if: failure of the hub router | 0.4 ms | 0 |
+| Search field of the explorer or What if (NetBox search index) | 22 to 33 ms | 6 to 11 |
+| A logged change applied to the graph: one object, or the curated layers again | 9 ms, or 0.16 s | 9, or 45 |
+| Direct relations of the hub router, for the Dependencies tab | 70 ms | 53 |
+| Single points of failure (background job, one simulation per candidate), the graph being built | 20 ms | 3 |
 
 The first request of a new process also loads the NetBox URL configuration and the GraphQL schema, about 10 s, whatever the plugin does.
 
@@ -24,6 +25,7 @@ What this means:
 - **The build is the cost, the query is not.** So the graph is built once per process and updated from the change log.
 - **Max results bounds the search.** The search stops one hop after it holds enough results, and loads the names of the kept results only. A change on a shared object (a tag, a site, a device type) stays fast on a large instance. Max depth bounds it too.
 - **The references layer is most of the build.** It reads every relation of every model, with one query per model or per field; the cost grows with the number of rows.
+- **No layer runs one query per object.** The number of queries depends on the installed models only, and a test checks it. The rows that a network has most of (ports, cables, circuit terminations) are read as columns, not as model instances.
 - **A failure simulation visits only what is near the failure.** `Topology` reads the graph once; a simulation then starts from the failed objects, and looks for a root only from their neighbours.
 - **The single points of failure run in a background job**, because their cost grows with the number of candidates. The page shows the last result.
 
