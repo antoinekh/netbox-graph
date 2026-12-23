@@ -303,6 +303,27 @@ class ChangeImpactTest(RedundantTopology, TestCase):
 
         self.assertEqual([(c.asset.name, c.reason) for c in impact.contacts], [("Facilities", "Operational contact of rack R1")])
 
+    def test_a_custom_field_that_names_a_deleted_device_does_not_break_the_graph(self):
+        old = make_device("old", "router")
+        CustomField.objects.create(
+            name="peer", type=CustomFieldTypeChoices.TYPE_OBJECT, related_object_type=ContentType.objects.get_for_model(Device)
+        ).object_types.add(ContentType.objects.get_for_model(Device))
+        self.leaf.custom_field_data["peer"] = old.pk
+        self.leaf.save()
+        key = f"dcim.device:{old.pk}"
+        old.delete()
+
+        explorer = Explorer()
+
+        self.assertIn(f"{key} (missing)", {item.asset.name for item in explorer.change_impact(self.leaf).dependencies})
+        self.assertEqual(impacted_names(simulate_failure([self.access], explorer.topology), "dcim.device"), {"leaf"})
+
+    def test_a_contact_of_a_deleted_device_does_not_break_the_graph(self):
+        assignment = assign_contact(self.leaf, "NOC")
+        ContactAssignment.objects.filter(pk=assignment.pk).update(object_id=self.leaf.pk + 1000)
+
+        self.assertEqual(Explorer().change_impact(self.leaf).contacts, [])
+
     def test_a_part_belongs_to_its_device_and_not_to_another_device_it_names(self):
         bay = DeviceBay.objects.create(device=self.core1, name="Bay 1", installed_device=self.leaf)
         field = CustomField.objects.create(

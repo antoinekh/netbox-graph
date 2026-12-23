@@ -192,9 +192,10 @@ def edges_by_layer(graph: KeyedGraph) -> dict[Layer, list[Edge]]:
 def physical_graph(graph: KeyedGraph, cabling: list[Edge]) -> KeyedGraph:
     """Undirected view of the cabling, from the edges of the physical layer: every device, circuit and provider network, even uncabled ones."""
     physical = KeyedGraph(directed=False)
+    # A custom field can name a device that is deleted: the graph has its key, but no site or role.
     physical.add_nodes(
         (key, data) for key, data in graph.nodes()
-        if data["model"] in ("dcim.device", "circuits.circuit", "circuits.providernetwork")
+        if data["model"] in ("dcim.device", "circuits.circuit", "circuits.providernetwork") and "site" in data
     )
     physical.add_edges(cabling)
     return physical

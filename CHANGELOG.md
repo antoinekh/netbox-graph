@@ -7,6 +7,7 @@ All notable changes to this project are documented here.
 Fixed:
 
 - The graph builds when an IP address belongs to an FHRP group, or when a tunnel termination has no interface. Before, one such object made every page of the plugin fail.
+- The graph builds when a custom field names a deleted device: NetBox keeps the value after the delete. Before, this also made every page fail.
 - The build reads one consistent state of the database. Before, an object created during the build could make it fail.
 - What if accepts an object that only the references layer holds: a VLAN without an L2VPN, a cluster without a host, a tunnel without a termination.
 - A device bay, or an interface with a device in a custom field, is named after its own device, not after the other one.
