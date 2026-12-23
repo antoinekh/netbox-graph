@@ -1,6 +1,7 @@
 from dataclasses import asdict
 
 from django.apps import apps
+from django.contrib.contenttypes.models import ContentType
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from netbox.api.authentication import IsAuthenticatedOrLoginNotRequired
@@ -12,7 +13,18 @@ from rest_framework.views import APIView
 from ..cache import GRAPH
 from ..forms import object_label
 from ..graph import node_key
-from ..impact import ChangeImpact, Connection, Direction, Limits, Reach, max_results_from, resolve_layers, resolve_types
+from ..impact import (
+    MAX_PATH_HOPS,
+    MAX_PATHS,
+    ChangeImpact,
+    Connection,
+    Direction,
+    Limits,
+    Reach,
+    max_results_from,
+    resolve_layers,
+    resolve_types,
+)
 from ..permissions import viewable, visible_change_impact, visible_connection, visible_reach, visible_report
 from ..simulation import FAILABLE_MODELS, Impact, ImpactReport, simulate_failure
 
@@ -71,12 +83,28 @@ def report_as_dict(report: ImpactReport) -> dict:
     }
 
 
+def int_param(params, name: str, default: int | None, minimum: int, maximum: int | None = None) -> int | None:
+    """An integer query parameter; absent or empty means the default, and a value that the pages refuse is a 400."""
+    text = params.get(name)
+    if not text:
+        return default
+    try:
+        value = int(text)
+    except ValueError as error:
+        raise ValidationError(f"{name} must be an integer") from error
+    if value < minimum:
+        raise ValidationError(f"{name} must be at least {minimum}")
+    if maximum is not None and value > maximum:
+        raise ValidationError(f"{name} must be at most {maximum}")
+    return value
+
+
 def limits_from(params) -> Limits:
     """`types` (comma-separated, `vpn.tunnel` or `tunnel`), `layers`, `max_depth`, `max_results` (absent: the default, 0: no limit)."""
     try:
         return Limits(
-            max_depth=int(params["max_depth"]) if params.get("max_depth") else None,
-            max_results=max_results_from(int(params["max_results"]) if params.get("max_results") else None),
+            max_depth=int_param(params, "max_depth", None, minimum=1),
+            max_results=max_results_from(int_param(params, "max_results", None, minimum=0)),
             target_models=resolve_types(params.get("types", "").split(",")),
             layers=resolve_layers(params.get("layers", "").split(",")),
         )
@@ -84,19 +112,12 @@ def limits_from(params) -> Limits:
         raise ValidationError(str(error)) from error
 
 
-def int_param(params, name: str, default: int) -> int:
-    """An integer query parameter; absent or empty means the default, anything else that is not a number is a 400."""
-    try:
-        return int(params.get(name) or default)
-    except ValueError as error:
-        raise ValidationError(f"{name} must be an integer") from error
-
-
 def viewable_object(user, key: str):
     """The object behind `app_label.model:pk`, or a 404 when it does not exist or the user may not view it."""
+    label, _, pk = key.partition(":")
     try:
-        label, pk = key.split(":")
         model = apps.get_model(label)
+        pk = int(pk)
     except (ValueError, LookupError) as error:
         raise ValidationError(f"{key!r} is not an object key like dcim.device:9") from error
     return get_object_or_404(viewable(model, user), pk=pk)
@@ -166,12 +187,14 @@ class PathView(APIView):
         a = viewable_object(request.user, request.query_params.get("a", ""))
         b = viewable_object(request.user, request.query_params.get("b", ""))
         params = request.query_params
+        max_hops = int_param(params, "max_hops", 10, minimum=1, maximum=MAX_PATH_HOPS)
+        max_paths = int_param(params, "max_paths", 10, minimum=1, maximum=MAX_PATHS)
         with GRAPH.explorer() as explorer:
             connection = explorer.paths_between(
                 a,
                 b,
-                max_hops=int_param(params, "max_hops", 10),
-                max_paths=int_param(params, "max_paths", 10),
+                max_hops=max_hops,
+                max_paths=max_paths,
                 shortest_only=params.get("shortest", "true").lower() != "false",
             )
         return Response(connection_as_dict(visible_connection(connection, request.user)))
@@ -190,10 +213,12 @@ class ObjectSearchView(APIView):
     def get(self, request) -> Response:
         query = request.query_params.get("q", "").strip()
         failable = request.query_params.get("failable") == "true"
-        limit = min(int_param(request.query_params, "limit", 50), 200)
+        limit = min(int_param(request.query_params, "limit", 50, minimum=1), 200)
         results: dict[str, dict] = {}
         if query:
-            hits = search_backend.search(query, user=request.user)
+            # NetBox cuts its answer at 1000 matches of any type, so the types that cannot fail would take the place of the others.
+            object_types = list(ContentType.objects.get_for_models(*map(apps.get_model, FAILABLE_MODELS)).values()) if failable else None
+            hits = search_backend.search(query, user=request.user, object_types=object_types)
             with GRAPH.explorer() as explorer:
                 for hit in hits:
                     key = node_key(hit.object)

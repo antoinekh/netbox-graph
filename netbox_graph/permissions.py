@@ -1,6 +1,7 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import replace
+from itertools import pairwise
 
 from django.apps import apps
 from django.db import models
@@ -81,8 +82,16 @@ HIDDEN = Asset(key="", model="", verbose_name="object", name=HIDDEN_NAME, url=""
 
 
 def _visible_path(path: tuple[PathStep, ...], allowed: set[str]) -> tuple[PathStep, ...]:
-    """A path keeps its length, but a step the user may not view is shown as a hidden object."""
-    return tuple(step if step.asset.key in allowed else replace(step, asset=HIDDEN) for step in path)
+    """A path keeps its length, but a step the user may not view is shown as a hidden object.
+
+    A label names the ports at both ends of a cable, so it goes when either end is hidden. The path starts from the source,
+    which the user may view.
+    """
+    visible = [True, *(step.asset.key in allowed for step in path)]
+    return tuple(
+        step if before and here else replace(step, asset=step.asset if here else HIDDEN, label="")
+        for step, (before, here) in zip(path, pairwise(visible), strict=True)
+    )
 
 
 def _visible_items(items: list[ImpactedAsset], allowed: set[str]) -> list[ImpactedAsset]:

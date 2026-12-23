@@ -8,7 +8,7 @@ from django.db import models
 from django.urls import reverse
 from utilities.forms.widgets import APISelect, APISelectMultiple
 
-from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, SEARCH_LAYERS, Limits, group_title, max_results_from
+from .impact import DIRECTION_LABELS, EXPLORABLE_MODELS, MAX_PATH_HOPS, MAX_PATHS, SEARCH_LAYERS, Limits, group_title, max_results_from
 from .permissions import viewable
 from .settings import get_settings
 from .simulation import FAILABLE_MODELS, PORT_MODELS
@@ -114,8 +114,8 @@ class PathChoice(StrEnum):
 class PathForm(ObjectChoicesMixin, forms.Form):
     source = forms.ChoiceField()
     destination = forms.ChoiceField()
-    max_depth = forms.IntegerField(required=False, min_value=1, max_value=30, initial=10, widget=forms.NumberInput(attrs={"class": "form-control"}))
-    max_paths = forms.IntegerField(required=False, min_value=1, max_value=100, initial=10, widget=forms.NumberInput(attrs={"class": "form-control"}))
+    max_depth = forms.IntegerField(required=False, min_value=1, max_value=MAX_PATH_HOPS, initial=10, widget=forms.NumberInput(attrs={"class": "form-control"}))
+    max_paths = forms.IntegerField(required=False, min_value=1, max_value=MAX_PATHS, initial=10, widget=forms.NumberInput(attrs={"class": "form-control"}))
     paths = forms.ChoiceField(
         required=False,
         choices=((PathChoice.SHORTEST, "Shortest paths only"), (PathChoice.ALL, "Every path within the max depth")),

@@ -13,6 +13,8 @@ from dcim.models import (
     DeviceRole,
     FrontPort,
     Interface,
+    InterfaceTemplate,
+    Manufacturer,
     PortMapping,
     PowerFeed,
     PowerOutlet,
@@ -35,6 +37,7 @@ from extras.models import CustomField, Tag
 from ipam.models import VLAN, FHRPGroup, FHRPGroupAssignment, IPAddress, Prefix
 from netbox.search.backends import search_backend
 from tenancy.models import Contact, ContactAssignment, ContactRole
+from users.models import ObjectPermission
 from utilities.testing import TestCase as NetBoxTestCase
 from utilities.testing.utils import create_test_device
 from virtualization.models import Cluster, ClusterType, VirtualMachine
@@ -346,6 +349,17 @@ class WhatIfTest(RedundantTopology, TestCase):
         # `core1` is out of the drawing, and `access`, its drawn neighbour, is not an object of this contact.
         linked = {edge["target"] for edge in visual["edges"] if edge["source"] == f"tenancy.contact:{noc.pk}"}
         self.assertEqual(linked, {f"dcim.device:{self.core2.pk}"})
+
+    def test_search_keeps_the_objects_that_can_fail_when_other_types_match_too(self):
+        self.add_permissions("dcim.view_manufacturer", "vpn.view_tunnel")
+        tunnel = Tunnel.objects.create(name="zeta", status="active", encapsulation="gre")
+        search_backend.cache([tunnel])
+        search_backend.cache([Manufacturer.objects.create(name="zeta", slug="zeta")])  # NetBox lists this type first
+
+        with patch("netbox.search.backends.MAX_RESULTS", 1):
+            results = self.client.get(reverse("plugins-api:netbox_graph-api:objects"), {"q": "zeta", "failable": "true"}).json()["results"]
+
+        self.assertEqual([result["id"] for result in results], [f"vpn.tunnel:{tunnel.pk}"])
 
     def test_search_offers_the_objects_that_can_fail(self):
         self.add_permissions("dcim.view_device", "dcim.view_site")
@@ -687,6 +701,18 @@ class DependenciesApiTest(TestCase):
         path = response.json()["results"][0]["path"]
         self.assertEqual([step["asset"]["name"] for step in path], ["access", "hidden object", "192.0.2.10/24"])
 
+    def test_hides_the_port_names_of_a_device_the_user_may_not_view(self):
+        permission = ObjectPermission.objects.create(name="core only", actions=["view"], constraints={"name": "core"})
+        permission.object_types.add(ObjectType.objects.get_for_model(Device))
+        permission.users.add(self.user)
+        self.add_permissions("ipam.view_ipaddress")
+        url = reverse("plugins-api:netbox_graph-api:dependencies")
+
+        response = self.client.get(url, {"source": f"dcim.device:{self.core.pk}", "types": "ipam.ipaddress"})
+
+        path = response.json()["results"][0]["path"]
+        self.assertEqual([(step["asset"]["name"], step["label"]) for step in path[:2]], [("hidden object", ""), ("hidden object", "")])
+
     def test_change_impact_hides_the_path_steps_the_user_may_not_view(self):
         self.add_permissions("dcim.view_device", "ipam.view_ipaddress")
         url = reverse("plugins-api:netbox_graph-api:impact")
@@ -705,9 +731,20 @@ class DependenciesApiTest(TestCase):
         self.add_permissions("dcim.view_device")
         url = reverse("plugins-api:netbox_graph-api:path")
 
-        response = self.client.get(url, {"a": f"dcim.device:{self.core.pk}", "b": f"dcim.device:{self.access.pk}", "max_hops": "ten"})
+        for bad in ({"max_hops": "ten"}, {"max_hops": 31}, {"max_paths": -1}, {"max_paths": 101}):
+            with self.subTest(bad=bad):
+                response = self.client.get(url, {"a": f"dcim.device:{self.core.pk}", "b": f"dcim.device:{self.access.pk}", **bad})
 
-        self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.status_code, 400)
+
+    def test_impact_rejects_a_bad_limit_or_key(self):
+        self.add_permissions("dcim.view_device")
+        url = reverse("plugins-api:netbox_graph-api:impact")
+        key = f"dcim.device:{self.core.pk}"
+
+        for bad in ({"object": key, "max_depth": 0}, {"object": key, "max_results": -1}, {"object": "dcim.device:core"}, {"object": "core"}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.client.get(url, bad).status_code, 400)
 
     def test_search_rejects_a_bad_limit(self):
         self.add_permissions("dcim.view_device")
@@ -744,6 +781,16 @@ class ImpactTabTest(RedundantTopology, TestCase):
         impact = response.context["impact"]
         self.assertEqual([item.asset.name for item in impact.dependents], ["access"])
         self.assertEqual({node["label"] for node in impact.visual["nodes"]}, {"core1", "access"})
+
+    def test_a_result_without_a_page_has_no_link(self):
+        template = InterfaceTemplate.objects.create(device_type=self.core1.device_type, name="eth0", type="1000base-t")
+        self.add_permissions("dcim.view_manufacturer", "dcim.view_interfacetemplate")
+        url = reverse("dcim:manufacturer_impact", kwargs={"pk": self.core1.device_type.manufacturer_id})
+
+        response = self.client.get(url, {"target_types": "dcim.interfacetemplate"})
+
+        self.assertIn(template.name, [item.asset.name.split()[-1] for item in response.context["impact"].dependents])
+        self.assertNotContains(response, 'href=""')
 
     def test_panel_rows_name_the_site(self):
         self.add_permissions("dcim.view_device")

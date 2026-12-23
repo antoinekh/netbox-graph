@@ -16,7 +16,7 @@
           <tbody>
             {% for item in items %}
               <tr data-path="{{ item.keys|join:',' }}">
-                <td><a href="{{ item.asset.url }}">{{ item.asset.name }}</a></td>
+                <td>{% if item.asset.url %}<a href="{{ item.asset.url }}">{{ item.asset.name }}</a>{% else %}{{ item.asset.name }}{% endif %}</td>
                 <td>{{ item.asset.site|default:"&mdash;" }}</td>
                 <td>{{ item.hops }}</td>
                 <td class="small">
