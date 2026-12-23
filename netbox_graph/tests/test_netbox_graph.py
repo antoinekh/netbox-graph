@@ -6,23 +6,40 @@ from unittest.mock import patch
 
 from core.choices import JobStatusChoices, ObjectChangeActionChoices
 from core.models import ObjectChange, ObjectType
-from dcim.models import Cable, Device, DeviceRole, FrontPort, Interface, PortMapping, PowerFeed, PowerPanel, PowerPort, RearPort, Site
+from dcim.models import (
+    Cable,
+    Device,
+    DeviceBay,
+    DeviceRole,
+    FrontPort,
+    Interface,
+    PortMapping,
+    PowerFeed,
+    PowerOutlet,
+    PowerPanel,
+    PowerPort,
+    Rack,
+    RearPort,
+    Site,
+)
 from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.management import CommandError, call_command
+from django.db import connection, connections
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from extras.choices import CustomFieldTypeChoices
 from extras.models import CustomField, Tag
-from ipam.models import VLAN, IPAddress, Prefix
+from ipam.models import VLAN, FHRPGroup, FHRPGroupAssignment, IPAddress, Prefix
 from netbox.search.backends import search_backend
 from tenancy.models import Contact, ContactAssignment, ContactRole
 from utilities.testing import TestCase as NetBoxTestCase
 from utilities.testing.utils import create_test_device
 from virtualization.models import Cluster, ClusterType, VirtualMachine
 from vpn.choices import TunnelTerminationRoleChoices
-from vpn.models import Tunnel, TunnelTermination
+from vpn.models import L2VPN, L2VPNTermination, Tunnel, TunnelTermination
 
 from netbox_graph.cache import GRAPH, Batch, Update, choose_update, read_changes
 from netbox_graph.graph import build_graph
@@ -31,7 +48,7 @@ from netbox_graph.jobs import SinglePointsOfFailureJob, request_run
 from netbox_graph.management.commands.netbox_graph import Command
 from netbox_graph.relations import EdgeClass, RelationKind, discover_relations
 from netbox_graph.settings import get_settings
-from netbox_graph.simulation import Simulation, State, Topology, simulate_failure
+from netbox_graph.simulation import Simulation, State, Topology, simulate_failure, single_points_of_failure
 
 
 class TestCase(NetBoxTestCase):
@@ -63,7 +80,7 @@ def make_interface(device: Device, name: str) -> Interface:
 
 def connect(a: Device, b: Device) -> Cable:
     """Cable a new interface of `a` to a new interface of `b`."""
-    index = Interface.objects.filter(device__in=(a, b)).count()
+    index = Interface.objects.count()  # two devices with a different number of interfaces would get the same name twice
     cable = Cable(a_terminations=[make_interface(a, f"eth{index}")], b_terminations=[make_interface(b, f"eth{index + 1}")])
     cable.save()
     return cable
@@ -71,6 +88,17 @@ def connect(a: Device, b: Device) -> Cable:
 
 def impacted_names(report, model: str) -> set[str]:
     return {impact.name for impact in report.impacted if impact.model == model}
+
+
+def assign_contact(obj, name: str) -> ContactAssignment:
+    role, _ = ContactRole.objects.get_or_create(slug="operational", defaults={"name": "Operational"})
+    return ContactAssignment.objects.create(object=obj, contact=Contact.objects.create(name=name), role=role)
+
+
+def count_queries(function) -> int:
+    with CaptureQueriesContext(connection) as queries:
+        function()
+    return len(queries)
 
 
 class RelationDiscoveryTest(TestCase):
@@ -125,7 +153,6 @@ class RelationDiscoveryTest(TestCase):
         relations = {(r.kind, r.label, str(r.obj)) for r in discover_relations(address)}
 
         self.assertIn((RelationKind.REVERSE, "device (primary ip4)", "router"), relations)
-
 
 class RedundantTopology:
     """core1 and core2 are roots; access is dual-homed to both; leaf hangs off access only."""
@@ -236,6 +263,50 @@ class ChangeImpactTest(RedundantTopology, TestCase):
         self.assertEqual(connection.kind, "linked")
         self.assertEqual(connection.end.name, "core2")
 
+    def test_equal_searches_list_the_paths_in_the_same_order(self):
+        # Six distribution switches link the same two access switches: six paths of the same length.
+        left, right = make_device("left", "access-switch"), make_device("right", "access-switch")
+        for index in range(6):
+            switch = make_device(f"dist{index}", "tor-switch")
+            for end in (self.core1, left, right):
+                connect(switch, end)
+        graph = build_graph()
+
+        answers = {Explorer(graph).paths_between(left, right).keys for _ in range(5)}
+
+        self.assertEqual(len(answers), 1)
+        self.assertEqual(len(answers.pop()), 6)
+
+    def test_a_dependency_path_does_not_build_the_undirected_views(self):
+        explorer = Explorer()
+
+        self.assertEqual(explorer.paths_between(self.leaf, self.core1).kind, "depends")
+
+        self.assertFalse({"linked", "referenced", "everything"} & set(vars(explorer)))
+
+    def test_contacts_of_an_object_outside_the_curated_layers_are_listed(self):
+        rack = Rack.objects.create(name="R1", site=self.core1.site)
+        assign_contact(rack, "Facilities")
+
+        impact = Explorer().change_impact(rack)
+
+        self.assertEqual([(c.asset.name, c.reason) for c in impact.contacts], [("Facilities", "Operational contact of rack R1")])
+
+    def test_a_part_belongs_to_its_device_and_not_to_another_device_it_names(self):
+        bay = DeviceBay.objects.create(device=self.core1, name="Bay 1", installed_device=self.leaf)
+        field = CustomField.objects.create(
+            name="peer", type=CustomFieldTypeChoices.TYPE_OBJECT, related_object_type=ContentType.objects.get_for_model(Device)
+        )
+        field.object_types.add(ContentType.objects.get_for_model(Interface))
+        interface = make_interface(self.core1, "lo0")
+        interface.custom_field_data["peer"] = self.leaf.pk
+        interface.save()
+
+        explorer = Explorer()
+
+        self.assertEqual(explorer.asset(f"dcim.devicebay:{bay.pk}").name, "core1 Bay 1")
+        self.assertEqual(explorer.asset(f"dcim.interface:{interface.pk}").name, "core1 lo0")
+
 
 class WhatIfTest(RedundantTopology, TestCase):
     """Any object that can fail: a place fails its devices, a port fails its cable."""
@@ -255,6 +326,26 @@ class WhatIfTest(RedundantTopology, TestCase):
     def test_a_port_without_a_cable_cannot_fail(self):
         with self.assertRaisesMessage(ValueError, "has no cable"):
             simulate_failure([make_interface(self.leaf, "spare")])
+
+    def test_an_object_outside_the_curated_layers_can_fail(self):
+        vlan = VLAN.objects.create(vid=10, name="users", site=self.core1.site)
+        self.add_permissions("dcim.view_device", "ipam.view_vlan")
+
+        response = self.client.get(reverse("plugins:netbox_graph:what_if"), {"objects": [f"ipam.vlan:{vlan.pk}"]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([impact.name for impact in response.context["report"].failed], [str(vlan)])
+
+    def test_a_contact_is_drawn_with_its_own_object_only(self):
+        assign_contact(self.core1.site, "Facilities")
+        noc = assign_contact(self.core1, "NOC").contact
+        ContactAssignment.objects.create(object=self.core2, contact=noc, role=ContactRole.objects.get(slug="operational"))
+
+        visual = simulate_failure([self.core2]).visual
+
+        # `core1` is out of the drawing, and `access`, its drawn neighbour, is not an object of this contact.
+        linked = {edge["target"] for edge in visual["edges"] if edge["source"] == f"tenancy.contact:{noc.pk}"}
+        self.assertEqual(linked, {f"dcim.device:{self.core2.pk}"})
 
     def test_search_offers_the_objects_that_can_fail(self):
         self.add_permissions("dcim.view_device", "dcim.view_site")
@@ -330,10 +421,91 @@ class TunnelPropagationTest(TestCase):
         self.assertNotIn("spoke2 Tunnel0", names)
         self.assertNotIn("hub Tunnel0", names)
 
+    def test_an_answer_does_not_name_a_tunnel_the_user_may_not_view(self):
+        self.add_permissions("dcim.view_device", "dcim.view_interface")
+        url = reverse("plugins-api:netbox_graph-api:impact")
+
+        response = self.client.get(url, {"object": f"dcim.device:{self.hub.pk}", "types": "interface"})
+
+        self.assertEqual({item["name"] for item in response.json()["impacted"]}, {"spoke1 Tunnel0", "spoke2 Tunnel0"})
+        self.assertNotContains(response, "dmvpn")
+
+    def test_a_termination_without_an_interface_is_left_out(self):
+        tunnel = Tunnel.objects.create(name="planned", status="planned", encapsulation="gre")
+        TunnelTermination.objects.create(tunnel=tunnel, role="peer", termination_type=ContentType.objects.get_for_model(Interface))
+
+        self.assertIn("spoke1 Tunnel0", self.dependent_names(self.hub))
+
     def test_spoke_down_only_degrades_the_hub_tunnel(self):
         states = self.tunnel_states(simulate_failure([self.spoke1]))
 
         self.assertEqual(states, {"dmvpn": State.DEGRADED, "peer": State.DOWN})
+
+
+class FhrpGroupTest(TestCase):
+    """Two routers share the virtual IP of an FHRP group: the address belongs to the group, not to one interface."""
+
+    def test_a_change_on_the_group_reaches_its_virtual_ip(self):
+        interface = make_interface(make_device("router", "router"), "eth0")
+        group = FHRPGroup.objects.create(group_id=10, protocol="vrrp2")
+        FHRPGroupAssignment.objects.create(group=group, interface=interface, priority=100)
+        IPAddress.objects.create(address="192.0.2.1/24", assigned_object=group)
+
+        impact = Explorer().change_impact(group)
+
+        self.assertIn(("ipam.ipaddress", "192.0.2.1/24", 1), {(item.asset.model, item.asset.name, item.hops) for item in impact.dependents})
+
+
+class BuildQueriesTest(TestCase):
+    """The build reads the database in bulk: more objects do not mean more queries."""
+
+    @staticmethod
+    def add_objects(name: str) -> None:
+        site = Site.objects.create(name=name, slug=name)
+        device = make_device(name, "router", site=site)
+        Device.objects.create(site=site, role=device.role, device_type=device.device_type)
+        vlan = VLAN.objects.create(vid=10, name=name, site=site)
+        make_interface(device, "eth0").tagged_vlans.add(vlan)
+        L2VPNTermination.objects.create(l2vpn=L2VPN.objects.create(name=name, slug=name, type="vxlan-evpn"), assigned_object=vlan)
+
+    def test_the_number_of_queries_does_not_grow_with_the_network(self):
+        self.add_objects("one")
+        build_graph()  # fills the content type cache
+        before = count_queries(build_graph)
+        self.add_objects("two")
+        self.add_objects("three")
+
+        self.assertEqual(count_queries(build_graph), before)
+
+    def test_the_build_reads_one_state_of_the_database(self):
+        levels = []
+
+        def record_isolation(_graph):
+            with connection.cursor() as cursor:
+                cursor.execute("SHOW transaction_isolation")
+                levels.append(cursor.fetchone()[0])
+
+        # The transaction of the test is open already, so the build runs on a connection of its own.
+        test_connection = connections["default"]
+        connections["default"] = own_connection = test_connection.copy()
+        try:
+            with patch("netbox_graph.graph._add_physical_layer", record_isolation):
+                build_graph()
+        finally:
+            own_connection.close()
+            connections["default"] = test_connection
+
+        self.assertEqual(levels, ["repeatable read"])
+
+
+class SinglePointsOfFailureTest(RedundantTopology, TestCase):
+    def test_a_power_cable_does_not_make_the_network_cable_redundant(self):
+        uplink = connect(make_device("leaf2", "access-switch"), self.access)
+        leaf2 = Device.objects.get(name="leaf2")
+        outlet, port = PowerOutlet.objects.create(device=self.access, name="out"), PowerPort.objects.create(device=leaf2, name="PSU0")
+        Cable(a_terminations=[outlet], b_terminations=[port]).save()
+
+        self.assertIn(f"dcim.cable:{uplink.pk}", {spof.key for spof in single_points_of_failure()})
 
 
 class PowerTest(TestCase):
@@ -656,6 +828,20 @@ class GraphCacheTest(RedundantTopology, TestCase):
         log_change(prefix, ObjectChangeActionChoices.ACTION_UPDATE, self.user)
 
         self.assertEqual(self.dependents(self.core1.site, "ipam.prefix"), {"198.51.100.0/25"})
+
+    def test_a_logged_contact_role_rename_shows_the_new_name(self):
+        role = assign_contact(self.core1, "NOC").role
+
+        def reasons() -> list[str]:
+            with GRAPH.explorer() as explorer:
+                return [contact.reason for contact in explorer.change_impact(self.core1).contacts]
+
+        self.assertEqual(reasons(), ["Operational contact of device core1"])
+        role.name = "Emergency"
+        role.save()
+        log_change(role, ObjectChangeActionChoices.ACTION_UPDATE, self.user)
+
+        self.assertEqual(reasons(), ["Emergency contact of device core1"])
 
     def test_a_change_that_fails_halfway_drops_the_graph(self):
         self.dependents(self.core1.site, "ipam.prefix")

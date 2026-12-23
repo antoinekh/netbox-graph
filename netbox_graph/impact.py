@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from functools import cache, cached_property
-from itertools import chain, islice, pairwise
+from itertools import chain, islice, pairwise, permutations, product
 
 from dcim.models import Module, PortMapping, PortTemplateMapping
 from dcim.models.device_component_templates import ComponentTemplateModel
@@ -54,22 +54,31 @@ TYPE_ALIASES = {
 }
 
 
-# Records that are part of another object: an interface or a module of its device, an interface template of its device type.
+# Records that are part of another object, with the fields that name it: an interface or a module of its device, an
+# interface template of its device type. The model of the owner is not enough: a device bay also holds another device.
 PARTS: tuple[tuple[tuple[type[models.Model], ...], tuple[str, ...]], ...] = (
-    ((DeviceComponent, Module, PortMapping), ("dcim.device",)),
-    ((VirtualMachineComponent,), ("virtualization.virtualmachine",)),
-    ((ComponentTemplateModel, PortTemplateMapping), ("dcim.devicetype", "dcim.moduletype")),
+    ((DeviceComponent, Module, PortMapping), ("device",)),
+    ((VirtualMachineComponent,), ("virtual_machine",)),
+    ((ComponentTemplateModel, PortTemplateMapping), ("device_type", "module_type")),
 )
 
+
 @cache
-def part_owners(label: str) -> tuple[str, ...]:
-    """The models that an object of this model is part of; empty when it is not a part."""
+def owner_relations(label: str) -> tuple[str, ...]:
+    """The relations from an object of this model to what it is part of; empty when it is not a part."""
     model = apps.get_model(label)
-    return next((owners for bases, owners in PARTS if issubclass(model, bases)), ())
+    fields = next((fields for bases, fields in PARTS if issubclass(model, bases)), ())
+    # The services layer links an interface to its device under the label of the interface, not under the field name.
+    return (*fields, label) if fields else ()
 
 
 # Layers a search can follow; the context layer only says who to notify.
 SEARCH_LAYERS = (Layer.PHYSICAL, Layer.POWER, Layer.VIRTUALIZATION, Layer.SERVICES, Layer.REFERENCES)
+
+# The number of paths grows very fast with their length, and a search holds the graph of its process: the page and the
+# API accept no more than this.
+MAX_PATH_HOPS = 30
+MAX_PATHS = 100
 
 
 def type_names() -> dict[str, str]:
@@ -145,10 +154,10 @@ def dependency_graph(graph: KeyedGraph) -> KeyedGraph:
     for layer in (Layer.POWER, Layer.VIRTUALIZATION, Layer.SERVICES):
         for supplier, dependent, data in edges[layer]:
             depends.setdefault((supplier, dependent), data)
-    _link_tunnel_ends(graph, edges[Layer.SERVICES], depends)
+    _link_tunnel_ends(edges[Layer.SERVICES], depends)
     _add_references(edges[Layer.REFERENCES], depends)
 
-    keys = {key for key, data in graph.nodes() if data["model"] in EXPLORABLE_MODELS or data["model"] == "vpn.tunnel"}
+    keys = {key for key, data in graph.nodes() if data["model"] in EXPLORABLE_MODELS}
     keys.update(chain.from_iterable(depends))
     dependencies = graph.empty_copy(directed=True, keys=keys)
     dependencies.add_edges((supplier, dependent, data) for (supplier, dependent), data in depends.items())
@@ -180,7 +189,7 @@ def _orient_cabling(graph: KeyedGraph, cabling: list[Edge], depends: dict[tuple[
     physical = physical_graph(graph, cabling)
     roots = find_roots(physical, get_settings())
     oriented: set[str] = set()
-    for root in roots:
+    for root in sorted(roots):  # The first root gives the data of an edge, so the answers are the same in every process.
         distance = physical.distances(root, avoid=roots)
         for u, v, data in physical.edges_at(distance):
             for near, far in ((u, v), (v, u)):
@@ -195,23 +204,19 @@ def _orient_cabling(graph: KeyedGraph, cabling: list[Edge], depends: dict[tuple[
             depends.setdefault((v, u), data)
 
 
-def _link_tunnel_ends(graph: KeyedGraph, services: list[Edge], depends: dict[tuple[str, str], dict]) -> None:
+def _link_tunnel_ends(services: list[Edge], depends: dict[tuple[str, str], dict]) -> None:
     """A change on a hub reaches every spoke; a change on a peer reaches the other peer; a spoke reaches nobody."""
-    ends: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    ends: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     for interface, tunnel, data in services:
         if data["relation"] == "vpn.tunneltermination":
-            ends[tunnel].append((interface, data["role"]))
+            ends[tunnel][data["role"]].append(interface)
 
-    for tunnel, terminations in ends.items():
-        label = f"tunnel {graph.node(tunnel)['name']}"
-        for source, source_role in terminations:
-            for target, target_role in terminations:
-                if source == target:
-                    continue
-                hub_to_spoke = source_role == TunnelTerminationRoleChoices.ROLE_HUB and target_role == TunnelTerminationRoleChoices.ROLE_SPOKE
-                peer_to_peer = source_role == target_role == TunnelTerminationRoleChoices.ROLE_PEER
-                if hub_to_spoke or peer_to_peer:
-                    depends.setdefault((source, target), {"layer": Layer.SERVICES.value, "relation": "vpn.tunnel", "label": label})
+    for by_role in ends.values():
+        hub_to_spoke = product(by_role[TunnelTerminationRoleChoices.ROLE_HUB], by_role[TunnelTerminationRoleChoices.ROLE_SPOKE])
+        peer_to_peer = permutations(by_role[TunnelTerminationRoleChoices.ROLE_PEER], 2)
+        for source, target in chain(hub_to_spoke, peer_to_peer):
+            # No label with the tunnel name: the permission filter cannot see an object named inside a label.
+            depends.setdefault((source, target), {"layer": Layer.SERVICES.value, "relation": "vpn.tunnel"})
 
 
 #
@@ -497,8 +502,8 @@ class Explorer:
 
     def parent(self, key: str) -> str | None:
         """The object that a component, a module, a port mapping or a component template is part of."""
-        if owners := part_owners(self.graph.node(key)["model"]):
-            return next((p for p in self.graph.predecessors(key) if self.graph.node(p)["model"] in owners), None)
+        if relations := owner_relations(self.graph.node(key)["model"]):
+            return next((owner for owner, _, data in self.graph.in_edges(key) if data["relation"] in relations), None)
         return None
 
     def own_components(self, key: str) -> set[str]:
@@ -593,6 +598,8 @@ class Explorer:
     def change_impact(self, obj: models.Model, limits: Limits = NO_LIMITS) -> ChangeImpact:
         """What a change on the object impacts and what it depends on, within the limits, closest first."""
         key = self._require(obj)
+        # Loads the name of the source, which the reasons of its contacts need.
+        source = self.asset(key)
         dependents, dependents_truncated = self._reach(key, Direction.DOWNSTREAM, limits)
         dependencies, dependencies_truncated = self._reach(key, Direction.UPSTREAM, limits)
         notified = {key} | {item.asset.key for item in dependents if item.asset.model != "ipam.ipaddress"}
@@ -601,21 +608,23 @@ class Explorer:
             key=lambda contact: contact.asset.name,
         )
         roles = {item.asset.key: Role.DEPENDENCY for item in dependencies} | {item.asset.key: Role.DEPENDENT for item in dependents}
-        impact = ChangeImpact(self.asset(key), dependents, dependencies, contacts, dependents_truncated, dependencies_truncated)
+        impact = ChangeImpact(source, dependents, dependencies, contacts, dependents_truncated, dependencies_truncated)
         impact.visual = self.visual(key, roles, [item.keys for item in [*dependents, *dependencies]])
         return impact
 
     def paths_between(self, a: models.Model, b: models.Model, max_hops: int = 10, max_paths: int = 10, shortest_only: bool = True) -> Connection:
         """How two objects are linked: a dependency in one direction first, else a curated link, else a reference, else a shared context."""
         key_a, key_b = node_key(a), node_key(b)
-        searches = [
-            (LinkKind.DEPENDS, self.dependencies, key_a, key_b),
-            (LinkKind.DEPENDS, self.dependencies, key_b, key_a),
-            (LinkKind.LINKED, self.linked, key_a, key_b),
-            (LinkKind.LINKED, self.referenced, key_a, key_b),
-            (LinkKind.LINKED, self.everything, key_a, key_b),
-        ]
-        for kind, graph, source, target in searches:
+        # By name: a view is built on first use, and most answers need the first ones only.
+        searches = (
+            (LinkKind.DEPENDS, "dependencies", key_a, key_b),
+            (LinkKind.DEPENDS, "dependencies", key_b, key_a),
+            (LinkKind.LINKED, "linked", key_a, key_b),
+            (LinkKind.LINKED, "referenced", key_a, key_b),
+            (LinkKind.LINKED, "everything", key_a, key_b),
+        )
+        for kind, view, source, target in searches:
+            graph = getattr(self, view)
             paths = self._simple_paths(graph, source, target, max_hops, max_paths, shortest_only)
             if paths:
                 describe(self.graph, {key for path in paths for key in path})
@@ -661,7 +670,8 @@ class Explorer:
                     data = self.dependencies.edge(previous, current) if forward else self.dependencies.edge(current, previous)
                     u, v = (u, v) if forward else (v, u)
                 else:
-                    graph = next(graph for graph in (self.linked, self.referenced, self.everything) if graph.has_edge(previous, current))
+                    views = (getattr(self, view) for view in ("linked", "referenced", "everything"))
+                    graph = next(graph for graph in views if graph.has_edge(previous, current))
                     data = self._edge(graph, previous, current)
                 edges.setdefault((u, v), data)
         return {

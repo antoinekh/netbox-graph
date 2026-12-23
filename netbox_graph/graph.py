@@ -1,5 +1,6 @@
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 
@@ -8,7 +9,9 @@ from dcim.models import CablePath, Device, PowerFeed, PowerOutlet, PowerPanel, P
 from dcim.utils import decompile_path_node
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.db import models
+from django.contrib.contenttypes.prefetch import GenericPrefetch
+from django.db import connection, models, transaction
+from django.db.models import FETCH_PEERS
 from django.urls import NoReverseMatch
 from ipam.models import VLAN, IPAddress
 from tenancy.models import ContactAssignment
@@ -16,6 +19,7 @@ from virtualization.models import VirtualMachine
 from vpn.models import L2VPNTermination, TunnelTermination
 
 from .keyed import Edge, KeyedGraph
+from .relations import is_ignored
 from .settings import Settings
 
 
@@ -115,7 +119,8 @@ def describe(graph: KeyedGraph, keys: Iterable[str]) -> None:
         if data["name_state"] in (NameState.KEY_ONLY, NameState.STALE):
             pending[data["model"]].add(data["pk"])
     for label, pks in pending.items():
-        found = {obj.pk: obj for obj in apps.get_model(label)._default_manager.filter(pk__in=pks)}
+        # A name can come from a related object, such as the circuit of a termination: one query for all of them.
+        found = {obj.pk: obj for obj in apps.get_model(label)._default_manager.fetch_mode(FETCH_PEERS).filter(pk__in=pks)}
         for pk in pks:
             if obj := found.get(pk):
                 graph.node(f"{label}:{pk}").update(name=str(obj), url=_url(obj), name_state=NameState.NAMED)
@@ -151,14 +156,28 @@ def add_edge(graph: KeyedGraph, supplier: str, dependent: str, layer: Layer, rel
     graph.add_edge(supplier, dependent, {"layer": layer.value, "relation": relation, **attrs})
 
 
+@contextmanager
+def _snapshot() -> Iterator[None]:
+    """Every query reads the same state of the database: an object created between two queries would be in one layer only."""
+    if connection.in_atomic_block:
+        # The isolation level is set by the first statement of a transaction, so an open one keeps its own.
+        yield
+        return
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        yield
+
+
 def build_graph() -> KeyedGraph:
     graph = KeyedGraph()
-    _add_devices_and_circuits(graph)
-    _add_physical_layer(graph)
-    _add_power_layer(graph)
-    _add_virtualization_layer(graph)
-    _add_services_layer(graph)
-    _add_context_layer(graph)
+    with _snapshot():
+        _add_devices_and_circuits(graph)
+        _add_physical_layer(graph)
+        _add_power_layer(graph)
+        _add_virtualization_layer(graph)
+        _add_services_layer(graph)
+        _add_context_layer(graph)
     return graph
 
 
@@ -221,7 +240,8 @@ def reachable_from(physical: KeyedGraph, roots: Iterable[str]) -> set[str]:
 #
 
 def _add_devices_and_circuits(graph: KeyedGraph) -> None:
-    for device in Device.objects.select_related("role", "site"):
+    # A device without a name is named after its type or its virtual chassis: one query for all of them.
+    for device in Device.objects.select_related("role", "site").fetch_mode(FETCH_PEERS):
         add_node(graph, device, role=device.role.slug, site=device.site.name, site_pk=device.site_id)
 
     circuit_sites: dict[int, set[str]] = defaultdict(set)
@@ -262,16 +282,17 @@ def _resolve_path_elements(paths: list[CablePath]) -> dict[tuple[int, int], Path
     for content_type_id, object_ids in by_type.items():
         model = ContentType.objects.get_for_id(content_type_id).model_class()
         label = model._meta.label_lower
-        for obj in model.objects.filter(pk__in=object_ids):
-            if label in DEVICE_COMPONENT_MODELS:
-                hop = PathHop(owner=f"dcim.device:{obj.device_id}", name=obj.name)
-            elif label == "circuits.circuittermination":
-                hop = PathHop(owner=f"circuits.circuit:{obj.circuit_id}", name=f"term {obj.term_side}")
-            elif label == "dcim.cable":
-                hop = PathHop(owner=None, name=str(obj), cable=obj.pk)
-            else:
-                hop = PathHop(owner=node_key(obj), name=str(obj))
-            hops[(content_type_id, obj.pk)] = hop
+        objects = model.objects.filter(pk__in=object_ids)
+        # The paths hold most of the ports and cables of a network, and an instance costs 25 times more to load than its columns.
+        if label in DEVICE_COMPONENT_MODELS:
+            found = {pk: PathHop(f"dcim.device:{device}", name) for pk, device, name in objects.values_list("pk", "device_id", "name")}
+        elif label == "circuits.circuittermination":
+            found = {pk: PathHop(f"circuits.circuit:{circuit}", f"term {side}") for pk, circuit, side in objects.values_list("pk", "circuit_id", "term_side")}
+        elif label == "dcim.cable":
+            found = {pk: PathHop(None, "", cable=pk) for pk in objects.values_list("pk", flat=True)}
+        else:
+            found = {obj.pk: PathHop(node_key(obj), str(obj)) for obj in objects}
+        hops.update({(content_type_id, pk): hop for pk, hop in found.items()})
     return hops
 
 
@@ -370,12 +391,18 @@ def _parent_key(interface: models.Model) -> str:
 
 
 INTERFACE_MODELS = ("dcim.interface", "virtualization.vminterface")
-INTERFACE_OWNER_MODELS = ("dcim.device", "virtualization.virtualmachine")
+
+VLAN_CARRIERS = ("interfaces_as_tagged", "interfaces_as_untagged", "vminterfaces_as_tagged", "vminterfaces_as_untagged")
 
 
 def interface_owner(graph: KeyedGraph, key: str) -> str:
-    """The device or VM of an interface; other layers add more predecessors, so the model tells them apart."""
-    return next(p for p in graph.predecessors(key) if graph.node(p)["model"] in INTERFACE_OWNER_MODELS)
+    """The device or VM of an interface: a custom field can link the interface to another device, so the relation tells them apart."""
+    return next(owner for owner, _, data in graph.in_edges(key) if data["relation"] in INTERFACE_MODELS)
+
+
+def _is_interface(obj: models.Model | None) -> bool:
+    """A generic key can be empty (a tunnel termination) or point to another model (the virtual IP of an FHRP group)."""
+    return obj is not None and obj._meta.label_lower in INTERFACE_MODELS
 
 
 def _add_interface(graph: KeyedGraph, interface: models.Model) -> str:
@@ -387,27 +414,29 @@ def _add_interface(graph: KeyedGraph, interface: models.Model) -> str:
 
 def _add_services_layer(graph: KeyedGraph) -> None:
     for termination in TunnelTermination.objects.select_related("tunnel").prefetch_related("termination"):
+        if not _is_interface(termination.termination):
+            continue
         interface_key = _add_interface(graph, termination.termination)
         tunnel_key = add_node(graph, termination.tunnel)
         add_edge(graph, interface_key, tunnel_key, Layer.SERVICES, "vpn.tunneltermination", role=termination.role)
 
-    for termination in L2VPNTermination.objects.select_related("l2vpn").prefetch_related("assigned_object"):
+    vlans = VLAN.objects.select_related("site").prefetch_related(*VLAN_CARRIERS)
+    for termination in L2VPNTermination.objects.select_related("l2vpn").prefetch_related(GenericPrefetch("assigned_object", [vlans])):
         assigned = termination.assigned_object
         if isinstance(assigned, VLAN):
             source_key = add_node(graph, assigned, site=assigned.site.name if assigned.site else "")
-            interfaces = [*assigned.interfaces_as_tagged.all(), *assigned.interfaces_as_untagged.all(),
-                          *assigned.vminterfaces_as_tagged.all(), *assigned.vminterfaces_as_untagged.all()]
-            for interface in interfaces:
+            for interface in (interface for carriers in VLAN_CARRIERS for interface in getattr(assigned, carriers).all()):
                 add_edge(graph, _add_interface(graph, interface), source_key, Layer.SERVICES, "ipam.vlan")
-        else:
+        elif _is_interface(assigned):
             source_key = _add_interface(graph, assigned)
+        else:
+            continue
         add_edge(graph, source_key, add_node(graph, termination.l2vpn), Layer.SERVICES, "vpn.l2vpntermination")
 
     for address in IPAddress.objects.filter(assigned_object_id__isnull=False).prefetch_related("assigned_object"):
-        interface = address.assigned_object
-        if interface is None or not hasattr(interface, "name"):
-            continue
-        add_edge(graph, _add_interface(graph, interface), add_node(graph, address), Layer.SERVICES, "ipam.ipaddress")
+        # The virtual IP of an FHRP group is in the references layer: it depends on the group, not on one interface.
+        if _is_interface(address.assigned_object):
+            add_edge(graph, _add_interface(graph, address.assigned_object), add_node(graph, address), Layer.SERVICES, "ipam.ipaddress")
 
 
 #
@@ -415,15 +444,21 @@ def _add_services_layer(graph: KeyedGraph) -> None:
 #
 
 def _add_context_layer(graph: KeyedGraph) -> None:
-    for site in Site.objects.filter(devices__isnull=False).distinct():
+    devices_by_site: dict[int, list[str]] = defaultdict(list)
+    for key, data in graph.nodes():
+        if data["model"] == "dcim.device":
+            devices_by_site[data["site_pk"]].append(key)
+    for site in Site.objects.filter(pk__in=devices_by_site):
         site_key = add_node(graph, site)
-        for device_pk in site.devices.values_list("pk", flat=True):
-            add_edge(graph, site_key, f"dcim.device:{device_pk}", Layer.CONTEXT, "dcim.site")
+        for device_key in devices_by_site[site.pk]:
+            add_edge(graph, site_key, device_key, Layer.CONTEXT, "dcim.site")
 
     for assignment in ContactAssignment.objects.select_related("contact", "role", "object_type"):
-        target_key = f"{assignment.object_type.app_label}.{assignment.object_type.model}:{assignment.object_id}"
-        if target_key not in graph:
+        model = assignment.object_type.model_class()
+        if is_ignored(model):
             continue
+        # A rack, a tenant or a prefix has contacts too, but no curated layer adds it.
+        target_key = add_key_node(graph, f"{model._meta.label_lower}:{assignment.object_id}")
         add_edge(graph, add_node(graph, assignment.contact), target_key, Layer.CONTEXT, "tenancy.contactassignment",
                  role=str(assignment.role) if assignment.role else "")
 
@@ -436,7 +471,7 @@ def contacts_for(graph: KeyedGraph, keys: set[str]) -> dict[str, Reason]:
             concerned |= {site for site, _, data in graph.in_edges(key) if data["layer"] == Layer.CONTEXT.value}
 
     reasons: dict[str, list[Reason]] = defaultdict(list)
-    for target in concerned:
+    for target in sorted(concerned):
         if target not in graph:
             continue
         for contact, _, data in graph.in_edges(target):

@@ -9,13 +9,13 @@ from vpn.choices import TunnelTerminationRoleChoices
 
 from .graph import (
     INTERFACE_MODELS,
-    INTERFACE_OWNER_MODELS,
     Layer,
     Mention,
     Reason,
     Role,
     build_graph,
     contacts_for,
+    describe,
     edges_by_layer,
     find_roots,
     interface_owner,
@@ -213,6 +213,8 @@ def simulate_failure(objects: Iterable[models.Model], topology: Topology | None 
             failed_nodes.add(node_key(obj))
         else:
             raise ValueError(f"{obj._meta.verbose_name} {obj} is not part of the dependency graph")
+    # An object that no curated layer reads, such as a VLAN without an L2VPN, comes from the references layer without a name.
+    describe(graph, failed_nodes)
     report = Simulation(topology, failed_nodes, failed_cables, reasons=reasons).run()
     report.visual = impacted_subgraph(topology, report)
     return report
@@ -387,7 +389,7 @@ class Simulation:
     def endpoint(self, key: str) -> Mention:
         """Interface name with its parent, e.g. `dmi01-akron-rtr01 Tunnel0`, or a VLAN with its site."""
         data = self.graph.node(key)
-        if data["model"] == "ipam.vlan":
+        if data["model"] == "ipam.vlan" and data["site"]:
             return Mention(key, f"{data['name']} at {data['site']}")
         if data["model"] not in INTERFACE_MODELS:
             return self.mention(key)
@@ -441,8 +443,7 @@ def _drawn_owners(graph: KeyedGraph, key: str, nodes: dict[str, str]) -> list[st
         return [key]
     if graph.node(key)["model"] == "dcim.site":
         return [device for _, device, data in graph.out_edges(key) if data["layer"] == Layer.CONTEXT.value and device in nodes]
-    owners = [p for p in graph.predecessors(key) if graph.node(p)["model"] in INTERFACE_OWNER_MODELS and p in nodes]
-    return owners[:1]
+    return []
 
 
 def impacted_subgraph(topology: Topology, report: ImpactReport) -> dict:
@@ -571,20 +572,20 @@ def single_points_of_failure(graph: KeyedGraph | None = None) -> list[SinglePoin
             data = graph.node(key)
             results.append(SinglePointOfFailure(key, data["model"], data["name"], data["url"], data.get("site", ""), kind, report))
 
-    for cable in _single_cable_bridges(graph, topology.physical, physical):
+    for cable in _single_cable_bridges(topology.physical, physical):
         report = Simulation(topology, set(), {cable.pk: cable}).run()
         if report.count("dcim.device"):
             # Prefetched: `first()` would ask the database again for each cable.
             site = next((termination._site for termination in cable.terminations.all() if termination._site), None)
             results.append(SinglePointOfFailure(f"dcim.cable:{cable.pk}", "dcim.cable", f"Cable {cable}", cable.get_absolute_url(), site.name if site else "", "single cable", report))
 
-    return sorted(results, key=lambda spof: (-spof.impacted_devices, spof.name))
+    return sorted(results, key=lambda spof: (-spof.impacted_devices, spof.name, spof.key))
 
 
-def _single_cable_bridges(graph: KeyedGraph, physical: KeyedGraph, simple: KeyedGraph) -> list[Cable]:
+def _single_cable_bridges(physical: KeyedGraph, simple: KeyedGraph) -> list[Cable]:
     bridges = simple.bridges()
     cable_pks: set[int] = set()
     for u, v, data in physical.edges():
-        if frozenset((u, v)) in bridges and graph.number_of_edges(u, v) + graph.number_of_edges(v, u) == 1 and len(data["cables"]) == 1:
+        if frozenset((u, v)) in bridges and physical.number_of_edges(u, v) == 1 and len(data["cables"]) == 1:
             cable_pks.add(data["cables"][0])
     return list(Cable.objects.filter(pk__in=cable_pks).prefetch_related("terminations___site"))

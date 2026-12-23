@@ -147,11 +147,8 @@ class KeyedGraph:
             return 0
         return len(self.rx.edge_indices_from_endpoints(self._index[u], self._index[v]))
 
-    def predecessors(self, key: str) -> list[str]:
-        # rustworkx lists a neighbour once per parallel edge.
-        return self._named(dict.fromkeys(self.rx.predecessor_indices(self._index[key])))
-
     def successors(self, key: str) -> list[str]:
+        # rustworkx lists a neighbour once per parallel edge.
         return self._named(dict.fromkeys(self.rx.successor_indices(self._index[key])))
 
     def neighbors(self, key: str, reverse: bool = False, layers: frozenset[str] = frozenset()) -> list[str]:
@@ -159,7 +156,8 @@ class KeyedGraph:
         index = self._index[key]
         if not self.directed:
             if not layers:
-                return self._named(self.rx.neighbors(index))
+                # rustworkx collects them in a hash set with a random seed: sorted, two equal searches give the same paths.
+                return self._named(sorted(self.rx.neighbors(index)))
             ends = (u if v == index else v for u, v, data in self.rx.incident_edge_index_map(index).values() if data["layer"] in layers)
         elif not layers:
             return self._named(dict.fromkeys(self.rx.predecessor_indices(index) if reverse else self.rx.successor_indices(index)))

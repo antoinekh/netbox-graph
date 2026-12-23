@@ -31,7 +31,7 @@ CURATED_MODELS = frozenset({
     "dcim.interface", "dcim.portmapping", "dcim.powerfeed", "dcim.poweroutlet", "dcim.powerpanel", "dcim.powerport",
     "dcim.rearport", "dcim.site",
     "ipam.ipaddress", "ipam.vlan",
-    "tenancy.contact", "tenancy.contactassignment",
+    "tenancy.contact", "tenancy.contactassignment", "tenancy.contactrole",
     "virtualization.cluster", "virtualization.virtualmachine", "virtualization.vminterface",
     "vpn.l2vpn", "vpn.l2vpntermination", "vpn.tunnel", "vpn.tunneltermination",
 })
