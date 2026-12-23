@@ -30,7 +30,9 @@ class Reference:
 
 
 def _within(queryset: models.QuerySet, column: str, values: Iterable[int] | None) -> models.QuerySet:
-    return queryset if values is None else queryset.filter(**{f"{column}__in": list(values)})
+    # The default order of a model can join and sort by name: on a whole table, that takes longer than the read.
+    rows = queryset.order_by("pk")
+    return rows if values is None else rows.filter(**{f"{column}__in": list(values)})
 
 
 class ReferenceReader:
@@ -147,9 +149,9 @@ class ReferenceReader:
         if self.skipped(other.related_model):
             return
         type_column = model._meta.get_field(generic.ct_field).attname
-        rows = model._default_manager.all()
+        rows = _within(model._default_manager.all(), generic.fk_field, None if about is None else about[1])
         if about is not None:
-            rows = rows.filter(**{type_column: about[0], f"{generic.fk_field}__in": about[1]})
+            rows = rows.filter(**{type_column: about[0]})
         other_label = other.related_model._meta.label_lower
         label = model._meta.label_lower
         for content_type_id, object_id, other_pk in rows.values_list(type_column, generic.fk_field, other.attname):

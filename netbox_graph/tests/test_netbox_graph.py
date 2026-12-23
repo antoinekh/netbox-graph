@@ -157,6 +157,14 @@ class RelationDiscoveryTest(TestCase):
 
         self.assertIn((RelationKind.REVERSE, "device (primary ip4)", "router"), relations)
 
+    def test_the_number_of_queries_does_not_grow_with_the_number_of_relations(self):
+        before = count_queries(lambda: discover_relations(self.device))
+        for index in range(5):
+            IPAddress.objects.create(address=f"192.0.2.{index + 10}/24", assigned_object=make_interface(self.device, f"v{index}"))
+
+        self.assertEqual(count_queries(lambda: discover_relations(self.device)), before)
+
+
 class RedundantTopology:
     """core1 and core2 are roots; access is dual-homed to both; leaf hangs off access only."""
 

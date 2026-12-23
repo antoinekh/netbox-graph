@@ -7,7 +7,7 @@ from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRel, GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
-from django.db.models import ForeignObjectRel, Q
+from django.db.models import FETCH_PEERS, ForeignObjectRel, Q
 from extras.choices import CustomFieldTypeChoices
 from extras.models import CustomField
 
@@ -198,6 +198,11 @@ def _is_hidden(field: models.Field) -> bool:
     return field.name.startswith("_")
 
 
+def _batched(queryset: models.QuerySet) -> models.QuerySet:
+    """The other end of a link record, or the name of an object, comes from a related object: one query for all the rows."""
+    return queryset.fetch_mode(FETCH_PEERS)
+
+
 def _forward_relations(obj: models.Model) -> Iterable[Relation]:
     for field in obj._meta.get_fields():
         if _is_hidden(field) or isinstance(field, GenericRelation) or field.auto_created:
@@ -209,7 +214,7 @@ def _forward_relations(obj: models.Model) -> Iterable[Relation]:
         if not field.is_relation or is_ignored(field.related_model):
             continue
         if field.many_to_many:
-            for related in getattr(obj, field.name).all():
+            for related in _batched(getattr(obj, field.name).all()):
                 yield _relation(RelationKind.FORWARD, field.name, related)
         elif related := getattr(obj, field.name, None):
             yield _relation(RelationKind.FORWARD, field.name, related)
@@ -228,31 +233,32 @@ def _reverse_relations(obj: models.Model) -> Iterable[Relation]:
         label = f"{holder._meta.verbose_name} ({rel.field.name})"
         link = LINK_MODELS.get(holder._meta.label_lower)
         shows_object = link is not None and link.other_field == rel.field.name
-        for record in holder._default_manager.filter(**{rel.field.name: obj}):
+        for record in _batched(holder._default_manager.filter(**{rel.field.name: obj})):
             related = getattr(record, link.object_field) if shows_object else record
             if related is not None:
                 yield _relation(RelationKind.REVERSE, label, related, classify_as=holder._meta.label_lower if shows_object else None)
 
 
 def _generic_relations(obj: models.Model) -> Iterable[Relation]:
-    holders: dict[ContentType, dict[int, models.Model | None]] = {ContentType.objects.get_for_model(obj): {obj.pk: None}}
+    holders: dict[int, dict[int, models.Model | None]] = {ContentType.objects.get_for_model(obj).pk: {obj.pk: None}}
     for accessor in COMPONENT_ACCESSORS.get(obj._meta.label_lower, ()):
         for component in getattr(obj, accessor).all():
-            holders.setdefault(ContentType.objects.get_for_model(component), {})[component.pk] = component
+            holders.setdefault(ContentType.objects.get_for_model(component).pk, {})[component.pk] = component
 
     for source in generic_sources():
         # The `tags` field of the object lists its tags already.
         if source.model == "extras.taggeditem":
             continue
         model = apps.get_model(source.model)
+        type_column = model._meta.get_field(source.type_field).attname
         pointing_here = Q()
-        for content_type, by_pk in holders.items():
-            pointing_here |= Q(**{source.type_field: content_type, f"{source.id_field}__in": list(by_pk)})
-        for record in model._default_manager.filter(pointing_here):
+        for content_type_id, by_pk in holders.items():
+            pointing_here |= Q(**{type_column: content_type_id, f"{source.id_field}__in": list(by_pk)})
+        for record in _batched(model._default_manager.filter(pointing_here)):
             related = getattr(record, source.target) if source.target else record
             if related is None:
                 continue
-            via = holders[getattr(record, source.type_field)][getattr(record, source.id_field)]
+            via = holders[getattr(record, type_column)][getattr(record, source.id_field)]
             label = f"{model._meta.verbose_name} ({source.name})"
             yield _relation(RelationKind.GENERIC, label, related, via=via, classify_as=source.model)
 
@@ -264,7 +270,7 @@ def objects_by_type(pairs: Iterable[tuple[int, int]]) -> Iterable[models.Model]:
         pks_by_type[content_type_id].add(object_id)
     for content_type_id, pks in pks_by_type.items():
         if model := ContentType.objects.get_for_id(content_type_id).model_class():
-            yield from model._default_manager.filter(pk__in=pks)
+            yield from _batched(model._default_manager.filter(pk__in=pks))
 
 
 def _polymorphic_relations(obj: models.Model) -> Iterable[Relation]:
@@ -289,7 +295,7 @@ def _custom_field_relations(obj: models.Model) -> Iterable[Relation]:
             lookup = {f"custom_field_data__{field.name}__contains": [obj.pk]}
         for object_type in field.object_types.all():
             if model := object_type.model_class():
-                for related in model._default_manager.filter(**lookup):
+                for related in _batched(model._default_manager.filter(**lookup)):
                     yield _relation(RelationKind.CUSTOM_FIELD, f"{model._meta.verbose_name} ({field.name})", related, classify_as="extras.customfield")
 
     # Objects this object points to through its own object custom fields.
@@ -298,5 +304,5 @@ def _custom_field_relations(obj: models.Model) -> Iterable[Relation]:
         if not value or not (model := field.related_object_type.model_class()):
             continue
         pks = value if isinstance(value, list) else [value]
-        for related in model._default_manager.filter(pk__in=pks):
+        for related in _batched(model._default_manager.filter(pk__in=pks)):
             yield _relation(RelationKind.CUSTOM_FIELD, field.name, related, classify_as="extras.customfield")
